@@ -16,7 +16,8 @@ const initials = (name) => (name || '?').split(/\s+/).slice(0, 2).map((w) => w[0
 
 const TOKEN_KEY = 'sp_admin_token';
 let TOKEN = localStorage.getItem(TOKEN_KEY) || '';
-const state = { clients: [], dash: null, clientsLoaded: false, me: null, openAlerts: 0 };
+const state = { clients: [], dash: null, clientsLoaded: false, me: null, openAlerts: 0, newRequests: 0 };
+const demoMode = () => state.me?.demo_mode === true;
 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -217,7 +218,8 @@ function cmdItems() {
     { group: 'Navigate', icon: 'creditcard', label: 'Billing', hint: '#/billing', run: () => go('#/billing') },
     { group: 'Navigate', icon: 'userplus', label: 'Connect a client', hint: '#/onboarding', run: () => go('#/onboarding') },
     { group: 'Actions', icon: 'sun', label: 'Toggle theme', hint: 'light/dark', run: cycleTheme },
-    { group: 'Actions', icon: 'plus', label: 'Seed demo pilot client', hint: 'demo', run: () => seedDemo() },
+    { group: 'Navigate', icon: 'inbox', label: 'Access requests', hint: '#/requests', run: () => go('#/requests') },
+    ...(demoMode() ? [{ group: 'Actions', icon: 'plus', label: 'Seed demo pilot client', hint: 'demo', run: () => seedDemo() }] : []),
   ];
   const clients = state.clients.map((c) => ({
     group: 'Clients', icon: 'users', label: c.name, hint: c.plan,
@@ -297,6 +299,7 @@ function renderSideNav() {
     <div id="sideClients"></div>
     <button class="nav-item" data-nav="#/onboarding">${icon('userplus')}Connect a client</button>
     <div class="nav-label">Business</div>
+    <button class="nav-item" data-nav="#/requests">${icon('inbox')}Access requests${state.newRequests ? `<span class="count hot">${state.newRequests}</span>` : ''}</button>
     ${isAdmin() ? `<button class="nav-item" data-nav="#/team">${icon('users')}Team &amp; logins</button>` : ''}
     <button class="nav-item" data-nav="#/billing">${icon('creditcard')}Billing</button>`;
   $$('#sideNav [data-nav]').forEach((b) => b.addEventListener('click', () => {
@@ -343,6 +346,7 @@ async function render() {
     if (parts[0] === 'billing') return await renderBilling(el);
     if (parts[0] === 'alerts') return await renderAlerts(el);
     if (parts[0] === 'team') return await renderTeam(el);
+    if (parts[0] === 'requests') return await renderRequests(el);
     if (parts[0] === 'portal-preview' && state.preview) return await renderPortal(el, state.preview);
     if (parts[0] === 'onboarding') return renderOnboarding(el);
     if (parts[0] === 'client' && parts[1]) return await renderClient(el, parts[1], parts[2] || 'overview');
@@ -381,12 +385,13 @@ function showLogin(err) {
   if (!el) return;
   shellHidden(true);
   el.innerHTML = `
-    <div style="max-width:26rem;margin:10vh auto 0">
+    <div style="max-width:26rem;margin:8vh auto 0">
+      <a href="/" class="hint" style="display:inline-flex;align-items:center;gap:.35rem;margin-bottom:1rem;text-decoration:none">← Back to home</a>
       <div class="card card-pad">
         <div class="card-header" style="padding:0">
           <span class="logo-mark" id="logoMark2">${icon('sparkles')}</span>
-          <div class="card-title" style="margin-top:.75rem">Sign in to SEO Pilot</div>
-          <div class="card-desc">Use the email and password your agency gave you.</div>
+          <div class="card-title" style="margin-top:.75rem;font-size:1.25rem">Welcome back</div>
+          <div class="card-desc">Sign in to SEO Pilot with your work email.</div>
         </div>
         <div class="card-content" style="padding:.75rem 0 0">
           <label class="label" for="lgEmail">Email</label>
@@ -397,6 +402,7 @@ function showLogin(err) {
         </div>
         <div class="card-footer" style="padding-top:1rem;flex-direction:column;gap:.75rem;align-items:stretch">
           <button class="btn btn-primary" id="lgGo" style="width:100%">Sign in ${icon('chevright')}</button>
+          <p class="hint" style="text-align:center;margin:0">New here? <a href="/#request-access">Request access</a></p>
           <details><summary class="hint" style="cursor:pointer">First setup: sign in with the admin token</summary>
             <p class="hint">Only for the very first sign-in, before any team login exists. Paste the <span class="mono">ADMIN_TOKEN</span> secret, then create your own login under Team &amp; logins.</p>
             <input class="input" id="tok" type="password" placeholder="ADMIN_TOKEN" autocomplete="off">
@@ -478,9 +484,9 @@ async function renderOverview(el) {
   el.innerHTML = `
     <div class="page-head">
       <div><div class="page-title">Overview</div>
-        <div class="page-desc">Agents draft, you approve, everything is logged. Nothing publishes without your approval — enforced in code, not policy.</div></div>
+        <div class="page-desc">Agents draft, you choose what goes live, and every change is logged with undo.</div></div>
       <div class="page-actions">
-        <button class="btn btn-ghost btn-outline" id="seedBtn">${icon('database')}Seed demo</button>
+        ${demoMode() ? `<button class="btn btn-ghost btn-outline" id="seedBtn">${icon('database')}Seed demo</button>` : ''}
         <button class="btn btn-primary" onclick="go('#/onboarding')">${icon('userplus')}Connect a client</button>
       </div>
     </div>
@@ -519,16 +525,18 @@ async function renderOverview(el) {
         <td class="tabular">${c.gsc_clicks == null ? '<span class="text-muted">— baseline first</span>' : c.gsc_clicks}</td>
         <td>${healthBadge(c.health)}</td>
         <td style="width:2.5rem">${icon('chevright', '')}</td>
-      </tr>`).join('') || `<tr><td colspan="7">${emptyState('inbox', 'No clients match', 'Adjust the filters, or connect your first client site.')}</td></tr>`;
+      </tr>`).join('') || `<tr><td colspan="7">${clients.length
+        ? emptyState('inbox', 'No clients match', 'Adjust the filters to see more clients.')
+        : emptyState('userplus', 'Connect your first client', 'Add a WordPress site, then set its brand voice and global prompt. The first weekly run starts on the next Monday.', `<button class="btn btn-primary btn-sm" onclick="go('#/onboarding')">${icon('userplus')}Connect a client</button>`)}</td></tr>`;
     $$('#clRows [data-nav]').forEach((r) => r.addEventListener('click', () => go(r.dataset.nav)));
   };
   $('#clSearch').addEventListener('input', drawRows);
   $('#clPlan').addEventListener('change', drawRows);
-  $('#seedBtn').addEventListener('click', seedDemo);
+  $('#seedBtn')?.addEventListener('click', seedDemo);
   drawRows();
 }
 /* ---------- Client detail ---------- */
-const CLIENT_TABS = [['overview', 'Overview', 'dashboard'], ['approvals', 'Approvals', 'clipboard'], ['changes', 'Changes', 'rotate'], ['automation', 'Automation', 'sparkles'], ['roundups', 'Roundups', 'filetext'], ['log', 'Agent log', 'activity'], ['runs', 'Runs', 'play'], ['voice', 'Voice Card', 'mic'], ['access', 'Client access', 'users'], ['settings', 'Settings', 'sliders']];
+const CLIENT_TABS = [['overview', 'Overview', 'dashboard'], ['approvals', 'Approvals', 'clipboard'], ['changes', 'Changes', 'rotate'], ['automation', 'Automation', 'sparkles'], ['roundups', 'Roundups', 'filetext'], ['log', 'Agent log', 'activity'], ['runs', 'Runs', 'play'], ['voice', 'Brand voice', 'mic'], ['access', 'Client access', 'users'], ['settings', 'Settings', 'sliders']];
 
 async function renderClient(el, id, tab) {
   el.innerHTML = skCards(3) + skRows(4);
@@ -788,37 +796,64 @@ async function renderVoiceTab(body, id) {
   body.innerHTML = skRows(3);
   const { versions } = await api(`/api/clients/${id}/voice`);
   const active = versions.find((v) => v.active) ?? versions[0];
+  let card = {};
+  try { card = JSON.parse(active?.content ?? '{}'); } catch { card = {}; }
+  const lines = (a) => esc((Array.isArray(a) ? a : []).join('\n'));
+  const listField = (key, label, hint) => `<div><label class="label" for="vc_${key}">${label}</label><textarea class="textarea" id="vc_${key}" rows="3" placeholder="${esc(hint)}">${lines(card[key])}</textarea></div>`;
   body.innerHTML = `
+    <div class="card" style="margin-bottom:1rem">
+      <div class="card-header"><div class="card-title">Global prompt</div>
+        <div class="card-desc">Standing instructions for this client. Every AI task follows them: titles, descriptions, posts and reports. The built-in SEO rules still apply, such as title length and never inventing prices.</div></div>
+      <div class="card-content">
+        <textarea class="textarea" id="vc_global_prompt" rows="7" maxlength="4000" placeholder="For example: Write in a warm, expert tone for factory owners. Say &quot;genset&quot;, not &quot;generator&quot;. Use Indian English spelling. Mention our 24-hour service line only where it fits. Never compare us with competitors.">${esc(card.global_prompt ?? '')}</textarea>
+        <div class="hint"><span id="vcCount">0</span> / 4000 characters. Clients don't see this prompt in their portal.</div>
+      </div>
+    </div>
     <div class="grid-2">
       <div class="card">
-        <div class="card-header"><div class="card-title">Brand Voice Card — v${active?.version ?? 0} (active)</div>
-        <div class="card-desc">Editable by you only. Change the card, every future run changes. Old runs keep the version they used.</div></div>
-        <div class="card-content">
-          <textarea class="textarea mono" id="voiceJson" rows="18">${esc(JSON.stringify(JSON.parse(active?.content ?? '{}'), null, 2))}</textarea>
-          <div class="row" style="margin-top:.75rem">
+        <div class="card-header"><div class="card-title">Brand voice — v${active?.version ?? 0}</div>
+        <div class="card-desc">Saving makes a new version. Future runs use it; past runs keep the version they used. One item per line in the lists.</div></div>
+        <div class="card-content" style="display:grid;gap:.75rem">
+          <div><label class="label" for="vc_business">Business and what it does</label><input class="input" id="vc_business" value="${esc(card.business ?? '')}"></div>
+          <div class="grid-2" style="gap:.75rem">${listField('services', 'Services', 'One per line')}${listField('cities', 'Cities served', 'One per line')}</div>
+          <div><label class="label" for="vc_audience">Audience</label><input class="input" id="vc_audience" value="${esc(card.audience ?? '')}"></div>
+          <div><label class="label" for="vc_not_audience">Not for</label><input class="input" id="vc_not_audience" value="${esc(card.not_audience ?? '')}"></div>
+          <div><label class="label" for="vc_tone">Tone</label><input class="input" id="vc_tone" value="${esc(card.tone ?? '')}" placeholder="direct, plain, no hype"></div>
+          <div class="grid-2" style="gap:.75rem">${listField('banned_words', 'Words never to use', 'One per line')}${listField('competitors_never_mention', 'Competitors never to name', 'One per line')}</div>
+          <div class="grid-2" style="gap:.75rem">${listField('claims_never_invent', 'Claims never to invent', 'prices, testimonials…')}${listField('proof', 'Real proof the client gave', 'Serving since 1998…')}</div>
+          <div class="grid-2" style="gap:.75rem">${listField('good_examples', 'Good copy examples', 'One per line')}${listField('bad_examples', 'Copy to avoid', 'One per line')}</div>
+          ${listField('real_questions', 'Real customer questions', 'One per line')}
+          <div class="row" style="margin-top:.25rem">
             <button class="btn btn-primary btn-sm" id="voiceSave">${icon('check')}Save as new version</button>
-            <button class="btn btn-outline btn-sm" id="voiceTpl">${icon('clipboard')}Copy template</button>
+            <span class="hint" id="voiceErr" style="color:var(--destructive)"></span>
           </div>
         </div>
       </div>
       <div class="card">
-        <div class="card-header"><div class="card-title">Version history</div><div class="card-desc">Every change is versioned — the audit trail for tone changes.</div></div>
+        <div class="card-header"><div class="card-title">Version history</div><div class="card-desc">Every change is kept, with who made it.</div></div>
         <div class="card-content" style="padding-top:0">
-          ${versions.map((v) => `<div class="artifact-link" style="cursor:default">${icon('mic')}<span>v${v.version} ${v.active ? '<span class="badge success">active</span>' : ''}</span><span class="cmdk-hint">${when(v.created_at)} · by ${esc(v.created_by)}</span></div>`).join('')}
-          <div class="sep" style="margin:.75rem 0"></div>
-          <p class="hint mono" style="white-space:pre-wrap;font-size:.72rem">${esc(VOICE_TEMPLATE)}</p>
+          ${versions.map((v) => `<div class="artifact-link" style="cursor:default">${icon('mic')}<span>v${v.version} ${v.active ? '<span class="badge success">active</span>' : ''}</span><span class="cmdk-hint">${when(v.created_at)} · ${esc(v.created_by)}</span></div>`).join('') || emptyState('mic', 'No versions yet', 'Save the card to create the first version.')}
         </div>
       </div>
     </div>`;
+  const gp = $('#vc_global_prompt');
+  const count = () => { $('#vcCount').textContent = String(gp.value.length); };
+  gp.addEventListener('input', count); count();
   $('#voiceSave').addEventListener('click', async () => {
+    const list = (k) => $(`#vc_${k}`).value.split('\n').map((x) => x.trim()).filter(Boolean);
+    const content = {
+      business: $('#vc_business').value, audience: $('#vc_audience').value, not_audience: $('#vc_not_audience').value, tone: $('#vc_tone').value,
+      services: list('services'), cities: list('cities'), banned_words: list('banned_words'), competitors_never_mention: list('competitors_never_mention'),
+      claims_never_invent: list('claims_never_invent'), proof: list('proof'), good_examples: list('good_examples'), bad_examples: list('bad_examples'),
+      real_questions: list('real_questions'), global_prompt: gp.value,
+    };
+    $('#voiceSave').disabled = true;
     try {
-      const content = JSON.parse($('#voiceJson').value);
       await api(`/api/clients/${id}/voice`, { method: 'PUT', body: { content } });
-      toast('Voice card saved', 'Future runs use the new version.');
+      toast('Brand voice saved', 'Future runs use the new version.');
       renderVoiceTab(body, id);
-    } catch (e) { toast('Invalid JSON', e.message, 'err'); }
+    } catch (e) { $('#voiceErr').textContent = e.message; $('#voiceSave').disabled = false; }
   });
-  $('#voiceTpl').addEventListener('click', () => { navigator.clipboard.writeText(VOICE_TEMPLATE); toast('Template copied'); });
 }
 /* ---------- Settings tab ---------- */
 async function renderSettingsTab(body, id) {
@@ -978,7 +1013,7 @@ function renderOnboarding(el) {
           <label class="label" style="margin-top:.6rem">GSC property (optional now)</label><input class="input" id="obGsc" placeholder="sc-domain:example.com">
           <div class="grid-2" style="gap:.75rem;margin-top:.6rem">
             <div><label class="label">Plan</label><select class="select" id="obPlan"><option>starter</option><option selected>growth</option><option>scale</option></select></div>
-            <div><label class="label">&nbsp;</label><label style="display:flex;gap:.45rem;align-items:center;font-size:.8125rem"><input type="checkbox" id="obSkip"> Skip live probe (demo)</label></div>
+            <div>${demoMode() ? `<label class="label">&nbsp;</label><label style="display:flex;gap:.45rem;align-items:center;font-size:.8125rem"><input type="checkbox" id="obSkip"> Skip live probe (demo)</label>` : ''}</div>
           </div>
           <div style="margin-top:1rem"><button class="btn btn-primary" id="obBtn">${icon('lock')}Connect & encrypt</button></div>
           <p class="hint" id="obOut" style="margin-top:.6rem"></p>
@@ -1003,7 +1038,7 @@ function renderOnboarding(el) {
       const r = await api('/api/clients', { method: 'POST', body: {
         name: $('#obName').value.trim(), wp_url: $('#obUrl').value.trim(), wp_username: $('#obUser').value.trim(),
         wp_app_password: $('#obPass').value.trim(), gsc_property_id: $('#obGsc').value.trim() || undefined,
-        plan: $('#obPlan').value, skip_probe: $('#obSkip').checked,
+        plan: $('#obPlan').value, skip_probe: $('#obSkip')?.checked === true,
       } });
       $('#obOut').innerHTML = `${r.probe?.ok ? '✓' : '⚠'} Connected — probe: ${esc(r.probe?.detail ?? '')}.`;
       toast('Client connected', r.probe?.ok ? 'Now fill the Voice Card together.' : 'Probe failed — check the site, then fill the Voice Card.');
@@ -1367,6 +1402,35 @@ $('#avatarBtn').addEventListener('click', (e) => {
 });
 applyTheme(localStorage.getItem('sp-theme') || 'system');
 
+/* ---------- Access requests (from the landing page) ---------- */
+async function renderRequests(el) {
+  setCrumb([{ label: 'Business' }, { label: 'Access requests' }]);
+  el.innerHTML = skRows(4);
+  const { requests } = await api('/api/access-requests');
+  const STATUS = { new: 'warning', contacted: 'secondary', accepted: 'success', declined: 'outline' };
+  el.innerHTML = `<div class="page-head"><div><div class="page-title">Access requests</div>
+      <div class="page-desc">People who asked for access on the home page. Reply by email, then connect their site under Connect a client.</div></div></div>
+    <div class="card"><div class="table-wrap" style="border:0;border-radius:0"><table class="table">
+      <thead><tr><th>Who</th><th>Website</th><th>Message</th><th>Received</th><th>Status</th></tr></thead>
+      <tbody>${requests.map((r) => `<tr>
+        <td><div style="font-weight:600">${esc(r.name)}</div><div class="cell-sub"><a href="mailto:${esc(r.email)}">${esc(r.email)}</a>${r.company ? ` · ${esc(r.company)}` : ''}</div></td>
+        <td class="mono" style="font-size:.8rem">${esc(r.website || '—')}</td>
+        <td style="max-width:22rem;white-space:pre-wrap;font-size:.85rem">${esc(r.message || '—')}</td>
+        <td>${when(r.created_at)}</td>
+        <td>${isAdmin()
+          ? `<select class="select" data-req="${esc(r.id)}" style="min-width:8rem">${Object.keys(STATUS).map((k) => `<option value="${k}" ${k === r.status ? 'selected' : ''}>${k}</option>`).join('')}</select>`
+          : `<span class="badge ${STATUS[r.status] ?? 'secondary'}">${esc(r.status)}</span>`}</td>
+      </tr>`).join('') || `<tr><td colspan="5">${emptyState('inbox', 'No requests yet', 'Requests from the Request access form on your home page show up here.')}</td></tr>`}</tbody>
+    </table></div></div>`;
+  $$('[data-req]', el).forEach((sel) => sel.addEventListener('change', async () => {
+    try {
+      await api(`/api/access-requests/${sel.dataset.req}`, { method: 'PATCH', body: { status: sel.value } });
+      toast('Request updated');
+      state.newRequests = (await api('/api/access-requests')).new_count ?? 0;
+      renderSideNav(); highlightNav('#/requests');
+    } catch (e) { toast('Could not update', e.message, 'err'); }
+  }));
+}
 async function boot() {
   $('#logoMark').innerHTML = icon('sparkles');
   try {
@@ -1380,6 +1444,7 @@ async function boot() {
   if (isClientUser()) { renderPortalNav(); return render(); }
   await loadClients();
   state.openAlerts = (await api('/api/alerts').catch(() => ({ alerts: [] }))).alerts.length;
+  state.newRequests = (await api('/api/access-requests').catch(() => ({ new_count: 0 }))).new_count ?? 0;
   renderSideNav();
   render();
 }

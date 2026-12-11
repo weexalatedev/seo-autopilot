@@ -11,6 +11,7 @@ import type { AppEnv } from '../auth';
 import { detectSeoPlugin, probeSite, type WpSite } from '../wp';
 import { effectiveSeoPlugin, getSettings, saveSettings, validateSettings } from '../settings';
 import { bootstrap } from '../seed';
+import { normalizeVoiceCard } from '../voice';
 import { monthlySpendPaise } from '../caps';
 import { billingRequired } from '../billing';
 import { normalizeGa4PropertyId } from '../ga4';
@@ -23,7 +24,8 @@ export const adminRoutes = new Hono<AppEnv>();
 adminRoutes.post('/api/admin/bootstrap', async (c) => {
   await ensureSchema(c.env.DB);
   const body = await c.req.json<{ demo?: boolean }>().catch(() => ({ demo: false }));
-  const result = await bootstrap(c.env, body.demo !== false);
+  // Demo data only on an explicit request, and only when DEMO_MODE=1 (never in production).
+  const result = await bootstrap(c.env, body.demo === true);
   return c.json({ ok: true, ...result });
 });
 
@@ -110,7 +112,7 @@ adminRoutes.post('/api/clients', async (c) => {
       business: b.name, services: [], cities: [], audience: '', not_audience: '',
       tone: 'direct, plain, no hype', banned_words: [], competitors_never_mention: [],
       claims_never_invent: ['prices', 'testimonials'], proof: [], good_examples: [], bad_examples: [],
-      real_questions: [],
+      real_questions: [], global_prompt: '',
     }),
     created_by: 'agency', created_at: nowIso(),
   });
@@ -210,13 +212,15 @@ adminRoutes.get('/api/clients/:id/voice', async (c) => {
 
 adminRoutes.put('/api/clients/:id/voice', async (c) => {
   const id = c.req.param('id');
-  const b = await c.req.json<{ content: unknown }>();
-  if (!b?.content || typeof b.content !== 'object') return c.json({ error: 'content object required' }, 400);
+  const b = await c.req.json<{ content: unknown }>().catch(() => ({ content: null }));
+  const norm = normalizeVoiceCard(b?.content);
+  if (!norm.ok) return c.json({ error: norm.error }, 400);
+  if (!(await one(c.env.DB, 'SELECT id FROM clients WHERE id = ?1', id))) return c.json({ error: 'not found' }, 404);
   await exec(c.env.DB, 'UPDATE voice_cards SET active = 0 WHERE client_id = ?1', id);
   const cur = await one<{ version: number }>(c.env.DB, 'SELECT MAX(version) AS version FROM voice_cards WHERE client_id = ?1', id);
   await insert(c.env.DB, 'voice_cards', {
     id: newId('vc'), client_id: id, version: (cur?.version ?? 0) + 1, active: 1,
-    content: JSON.stringify(b.content), created_by: 'agency', created_at: nowIso(),
+    content: JSON.stringify(norm.card), created_by: c.get('actor')?.email ?? 'agency', created_at: nowIso(),
   });
   // Versioned: old runs keep the version they used, future runs use this one (§02).
   return c.json({ ok: true });

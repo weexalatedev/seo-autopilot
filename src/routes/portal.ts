@@ -129,7 +129,9 @@ portalRoutes.get('/api/portal/voice', async (c) => {
   const id = portalClient(c);
   if (!id) return need(c);
   const row = await one<any>(c.env.DB, 'SELECT version, content, created_at FROM voice_cards WHERE client_id = ?1 AND active = 1 ORDER BY version DESC LIMIT 1', id);
-  return c.json({ voice: row ? { version: row.version, content: safeJson(row.content), updated_at: row.created_at } : null });
+  const content = row ? safeJson(row.content) : null;
+  if (content && typeof content === 'object') delete (content as Record<string, unknown>).global_prompt; // agency-internal
+  return c.json({ voice: row ? { version: row.version, content, updated_at: row.created_at } : null });
 });
 
 // ---------- the client's own team: owners add and remove view-only logins ----------

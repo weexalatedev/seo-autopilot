@@ -48,6 +48,14 @@ export function systemFromVoice(voice: VoiceCardContent | null): string {
     '- If the facts are missing, return {"needs_info": "..."} instead of guessing.',
   ].join('\n');
   if (!voice) return rules;
+  const standing = voice.global_prompt?.trim()
+    ? [
+        'CLIENT GLOBAL PROMPT (standing instructions from the agency for every piece of work for this client:',
+        'titles, descriptions, posts and reports. Follow them closely. Where they conflict with the GLOBAL SEO RULES',
+        'below, the GLOBAL SEO RULES win):',
+        voice.global_prompt.trim(),
+      ].join('\n')
+    : '';
   const card = [
     'BRAND VOICE CARD (versioned — follow exactly):',
     `- Business & services: ${voice.business}. Services: ${voice.services.join(', ')}`,
@@ -62,7 +70,7 @@ export function systemFromVoice(voice: VoiceCardContent | null): string {
     `- Bad copy examples to avoid: ${voice.bad_examples.join(' | ') || '(none)'}`,
     `- Real customer questions: ${voice.real_questions.join(' | ') || '(none)'}`,
   ].join('\n');
-  return `${card}\n\n${rules}`;
+  return standing ? `${card}\n\n${standing}\n\n${rules}` : `${card}\n\n${rules}`;
 }
 
 export async function startStep(env: Env, runId: string, agent: AgentName): Promise<string> {

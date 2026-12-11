@@ -20,6 +20,9 @@ Built on Cloudflare: Workers + Hono · D1 · Queues · Durable Objects · R2 · 
 | Logins | Email + password, sessions in D1. Roles: agency admin, agency editor, client owner, client viewer | `src/auth.ts`, `src/routes/` |
 | Client portal | Results, goals, changes, approvals (approve themselves if you allow it), reports, roundups, their own viewers. Never costs | `src/routes/portal.ts`, `public/app.js` |
 | Safety | Per-site run lock, AI spend caps with pause, kill switch, encrypted app passwords, verified WordPress writes | `src/do.ts`, `src/caps.ts`, `src/crypto.ts` |
+| Landing page | Public page at `/` with features, how it works, pricing (free during early access) and a request-access form. The app lives at `/app` | `public/landing.html`, `src/routes/public.ts` |
+| Access requests | Sign-ups from the landing page land in **Access requests** in the app. Rate-limited, spam-trapped, agency-only | `src/routes/public.ts` |
+| Client global prompt | Per-client standing instructions (tone, words to use or avoid, audience) in **Brand voice**. Added to every AI call for that client; the global SEO rules still win on conflict. Never shown in the client portal | `src/voice.ts`, `src/agents/common.ts` |
 | Billing | Off by default (free). Set `BILLING_REQUIRED=1` once Razorpay is set up and runs then need an active subscription | `src/billing.ts` |
 
 ## Quick start (local, no keys needed)
@@ -27,7 +30,8 @@ Built on Cloudflare: Workers + Hono · D1 · Queues · Durable Objects · R2 · 
 ```bash
 nvm use 24                 # cf requires Node >= 22.18
 npm install
-npm run dev                # http://127.0.0.1:8787
+printf 'ADMIN_TOKEN=local-dev-token\nENCRYPTION_KEY=local-dev-key\nDEMO_MODE=1\n' > .dev.vars
+npm run dev:demo           # http://127.0.0.1:8787 (landing) and /app (the app)
 ```
 
 In another terminal, on a fresh local database:
@@ -38,8 +42,12 @@ ADMIN_TOKEN=local-dev-token npm run smoke
 
 The smoke test uses demo WordPress fixtures and a mock AI. It runs the full weekly cycle, approves,
 undoes, switches to auto-apply and runs again, checks alerts, roundups and goals, then signs in as a
-client and confirms it can't see agency data. Open http://127.0.0.1:8787 and use the admin token
+client and confirms it can't see agency data. Open http://127.0.0.1:8787/app and use the admin token
 `local-dev-token` under "First setup".
+
+Demo data only exists when `DEMO_MODE=1`, which only `npm run dev:demo` passes through. A deployed
+Worker never has it, so production never seeds demo clients and always talks to real WordPress sites.
+`npm run dev` runs the same app without demo mode.
 
 `npm test` runs the unit and API tests (no server needed).
 
@@ -53,6 +61,12 @@ cf queues create seo-pilot-jobs
 SEPILOT_FIRST_DEPLOY=1 npm run deploy   # first deploy only (creates the SiteLock class)
 npm run deploy                          # every deploy after that
 ```
+
+With Workers Builds (Git integration), set the build command to `npm run build` and the deploy
+command to `npx cf deploy --prebuilt` (previews: `npx cf previews deploy --prebuilt`). The project
+builds with the `cf` CLI, so `npx wrangler deploy` fails.
+
+The database schema applies itself on the first request after a deploy (every migration is idempotent).
 
 If `weexalate.com` is not on Cloudflare yet, remove the `domains` entry in `cloudflare.config.ts`
 and use the `*.workers.dev` address until it is.
@@ -75,7 +89,7 @@ Workers plan: password sign-in hashes with PBKDF2 (100k rounds). That can go ove
 
 ## First sign-in
 
-1. Open the app, expand **First setup**, paste `ADMIN_TOKEN`.
+1. Open `/app`, expand **First setup**, paste `ADMIN_TOKEN`.
 2. **Team & logins → Add login**: create yourself as Agency admin. Note the temporary password.
 3. Sign out, sign in with your email and the temporary password, choose your own.
 4. From then on use your email login. Keep `ADMIN_TOKEN` secret as a break-glass key.

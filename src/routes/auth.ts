@@ -52,7 +52,7 @@ authRoutes.get('/api/auth/me', async (c) => {
     : null;
   return c.json({
     kind: a.kind, role: a.role, user_id: a.userId, email: a.email, name: a.name,
-    client, must_change_password: a.mustChangePassword,
+    client, must_change_password: a.mustChangePassword, demo_mode: c.env.DEMO_MODE === '1',
   });
 });
 

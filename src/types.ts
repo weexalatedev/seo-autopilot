@@ -106,6 +106,8 @@ export interface VoiceCardContent {
   good_examples: string[];
   bad_examples: string[];
   real_questions: string[];
+  /** Standing instructions from the agency for this client, added to every AI call (tone, wording, do and don't). */
+  global_prompt?: string;
 }
 
 export interface RunRow {

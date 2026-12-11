@@ -1,5 +1,5 @@
 // One auth gate for every /api/* route.
-//   public:          /api/health, /api/auth/login, /api/webhooks/* (signature-verified)
+//   public:          /api/health, /api/auth/login, /api/webhooks/* (signature-verified), /api/public/* (landing page forms)
 //   any signed-in:   /api/auth/*
 //   client portal:   /api/portal/* (client logins see only their own client; agency may pass ?client_id=)
 //   agency only:     everything else
@@ -10,7 +10,7 @@ import { type AppEnv, isAgencyRole, resolveActor, sameOriginWrite } from '../aut
 import { ensureSchema } from '../schema';
 
 const PUBLIC = (path: string): boolean =>
-  path === '/api/health' || path === '/api/auth/login' || path.startsWith('/api/webhooks/');
+  path === '/api/health' || path === '/api/auth/login' || path.startsWith('/api/webhooks/') || path.startsWith('/api/public/');
 
 /** Allowed before a forced password change is done. */
 const PASSWORD_CHANGE_OK = new Set(['/api/auth/me', '/api/auth/password', '/api/auth/logout']);
@@ -19,6 +19,7 @@ export function adminOnly(method: string, path: string): boolean {
   const m = method.toUpperCase();
   if (path.startsWith('/api/users') || path.startsWith('/api/admin/') || path === '/api/billing') return true;
   if (m === 'POST' && path === '/api/clients') return true;
+  if (m === 'PATCH' && path.startsWith('/api/access-requests/')) return true;
   if (m === 'DELETE') return true;
   if (/^\/api\/clients\/[^/]+$/.test(path) && m === 'PATCH') return true;
   if (/^\/api\/clients\/[^/]+\/(site|settings)$/.test(path) && m !== 'GET') return true;

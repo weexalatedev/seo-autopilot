@@ -8,6 +8,8 @@ import path from 'node:path';
 const root = path.dirname(new URL(import.meta.url).pathname);
 const files = [
   ['index.html', 'text/html; charset=utf-8'],
+  ['landing.html', 'text/html; charset=utf-8'],
+  ['landing.css', 'text/css; charset=utf-8'],
   ['app.js', 'text/javascript; charset=utf-8'],
   ['styles.css', 'text/css; charset=utf-8'],
   ['blueprint.html', 'text/html; charset=utf-8'],

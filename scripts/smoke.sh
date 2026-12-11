@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end smoke test against a running dev server (npm run dev on :8787).
-# Uses demo mode: no WordPress site, no AI keys needed. Verifies the full loop:
+# Uses demo mode (run the server with `npm run dev:demo` and DEMO_MODE=1 in .dev.vars): no WordPress site, no AI keys needed. Verifies the full loop:
 # bootstrap → seed → dashboard → full run → steps → approvals → approve/publish → log.
 set -euo pipefail
 BASE="${BASE:-http://127.0.0.1:8787}"

@@ -39,6 +39,9 @@ export default defineConfig({
       CLINE_MODEL: bindings.secret(),
       RAZORPAY_WEBHOOK_SECRET: bindings.secret(),
       GSC_SERVICE_ACCOUNT_JSON: bindings.secret(),
+      // Demo data and WordPress fixtures: local only. `npm run dev:demo` reads DEMO_MODE=1 from .dev.vars.
+      // Never declared for a deploy, so production can't seed demo data.
+      DEMO_MODE: process.env.SEPILOT_DEMO === '1' ? bindings.secret() : false,
     },
 
     domains: [
