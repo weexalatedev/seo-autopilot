@@ -65,5 +65,7 @@ export function clientVoiceView(card: VoiceCardContent | null): Partial<VoiceCar
 /** Names of fields that differ between two versions. */
 export function voiceChanges(a: Partial<VoiceCardContent> | null, b: Partial<VoiceCardContent> | null): string[] {
   const keys = new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})]);
-  return [...keys].filter((k) => JSON.stringify((a as any)?.[k] ?? null) !== JSON.stringify((b as any)?.[k] ?? null)).sort();
+  // An empty string, an empty list and a missing field all mean "not set".
+  const norm = (v: unknown) => (v == null || v === '' || (Array.isArray(v) && !v.length) ? null : v);
+  return [...keys].filter((k) => JSON.stringify(norm((a as any)?.[k])) !== JSON.stringify(norm((b as any)?.[k]))).sort();
 }

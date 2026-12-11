@@ -79,7 +79,8 @@ function mount(prefix: string, resolve: Resolver) {
     const b = await c.req.json().catch(() => ({}));
     const a = c.get('actor');
     const r = await runSkill(c.env, id, skill, readSkillInput(b), { actor: a, label: actorLabel(a) });
-    return c.json(r, r.status === 'refused' && !canRun(a, SKILL_BY_ID.get(skill)!).ok ? 403 : 200);
+    if (r.status === 'refused' && !canRun(a, SKILL_BY_ID.get(skill)!).ok) return c.json({ ...r, error: r.summary }, 403);
+    return c.json(r);
   });
 
   seoRoutes.post(`${prefix}/playground`, async (c) => {

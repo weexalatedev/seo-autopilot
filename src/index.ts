@@ -50,6 +50,7 @@ app.get('/app/', (c) => c.redirect('/app', 301));
 app.get('/login', (c) => c.redirect('/app', 302));
 app.get('/landing.css', (c) => c.body(UI['landing.css'].body, 200, { 'content-type': 'text/css; charset=utf-8' }));
 app.get('/robots.txt', (c) => c.text('User-agent: *\nAllow: /$\nDisallow: /app\nDisallow: /api/\n'));
+app.get('/tools.js', (c) => c.body(UI['tools.js'].body, 200, { 'content-type': 'text/javascript; charset=utf-8' }));
 app.get('/app.js', (c) => c.body(UI['app.js'].body, 200, { 'content-type': 'text/javascript; charset=utf-8' }));
 app.get('/styles.css', (c) => c.body(UI['styles.css'].body, 200, { 'content-type': 'text/css; charset=utf-8' }));
 app.get('/blueprint.html', (c) => c.html(UI['blueprint.html'].body));

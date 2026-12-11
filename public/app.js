@@ -84,6 +84,10 @@ const P = {
   inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
   dots: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
   blueprint: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/>',
+  chart: '<path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/>',
+  send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+  gauge: '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
+  message: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
 };
 const icon = (name, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name] ?? ''}</svg>`;
 /* ---------- theme ---------- */
@@ -295,6 +299,8 @@ function renderSideNav() {
     <button class="nav-item" data-nav="#/runs">${icon('rotate')}Runs</button>
     <button class="nav-item" data-nav="#/log">${icon('activity')}Agent log</button>
     <button class="nav-item" data-nav="#/alerts">${icon('alert')}Alerts${state.openAlerts ? `<span class="count hot">${state.openAlerts}</span>` : ''}</button>
+    <div class="nav-label">SEO</div>
+    <button class="nav-item" data-nav="#/seo">${icon('gauge')}SEO tools</button>
     <div class="nav-label">Clients</div>
     <div id="sideClients"></div>
     <button class="nav-item" data-nav="#/onboarding">${icon('userplus')}Connect a client</button>
@@ -351,6 +357,7 @@ async function render() {
     if (parts[0] === 'alerts') return await renderAlerts(el);
     if (parts[0] === 'team') return await renderTeam(el);
     if (parts[0] === 'requests') return await renderRequests(el);
+    if (parts[0] === 'seo') return await renderSeoTools(el, parts[1], parts[2]);
     if (parts[0] === 'portal-preview' && state.preview) return await renderPortal(el, state.preview);
     if (parts[0] === 'onboarding') return renderOnboarding(el);
     if (parts[0] === 'client' && parts[1]) return await renderClient(el, parts[1], parts[2] || 'overview');
@@ -547,7 +554,7 @@ async function renderOverview(el) {
   drawRows();
 }
 /* ---------- Client detail ---------- */
-const CLIENT_TABS = [['overview', 'Overview', 'dashboard'], ['approvals', 'Approvals', 'clipboard'], ['changes', 'Changes', 'rotate'], ['automation', 'Automation', 'sparkles'], ['roundups', 'Roundups', 'filetext'], ['log', 'Agent log', 'activity'], ['runs', 'Runs', 'play'], ['voice', 'Brand voice', 'mic'], ['access', 'Client access', 'users'], ['settings', 'Settings', 'sliders']];
+const CLIENT_TABS = [['overview', 'Overview', 'dashboard'], ['seo', 'SEO health', 'gauge'], ['analytics', 'Analytics', 'chart'], ['skills', 'Skills', 'sparkles'], ['playground', 'Playground', 'message'], ['approvals', 'Approvals', 'clipboard'], ['changes', 'Changes', 'rotate'], ['automation', 'Automation', 'clock'], ['roundups', 'Roundups', 'filetext'], ['log', 'Agent log', 'activity'], ['runs', 'Runs', 'play'], ['voice', 'Brand voice', 'mic'], ['access', 'Client access', 'users'], ['settings', 'Settings', 'sliders']];
 
 async function renderClient(el, id, tab) {
   el.innerHTML = skCards(3) + skRows(4);
@@ -599,6 +606,10 @@ async function renderClient(el, id, tab) {
   if (tab === 'automation') return renderAutomationTab(body, id);
   if (tab === 'roundups') return renderRoundupsTab(body, id);
   if (tab === 'access') return renderAccessTab(body, id);
+  if (tab === 'seo') return renderSeoHealth(body, seoCtxAgency(id));
+  if (tab === 'analytics') return renderAnalyticsPage(body, seoCtxAgency(id));
+  if (tab === 'skills') return renderSkillsPage(body, seoCtxAgency(id), { noHead: true });
+  if (tab === 'playground') return renderPlayground(body, seoCtxAgency(id), { noHead: true });
   return renderClientOverviewTab(body, id, d);
 }
 
@@ -683,7 +694,10 @@ function approvalCard(a, { showClient = false } = {}) {
   const isMeta = a.kind === 'meta';
   const clientTag = showClient && a.client_name ? `<a class="badge secondary" href="#/client/${esc(a.client_id)}/approvals">${esc(a.client_name)}</a>` : '';
   const md = String(after.markdown ?? '');
-  const body = isMeta ? `
+  const isOnpage = a.kind === 'onpage';
+  const body = isOnpage ? `
+      <ul class="plain-list">${(after.lines ?? []).map((l) => `<li>${esc(l)}</li>`).join('') || '<li>No changes listed.</li>'}</ul>
+      ${after.body_editable === false ? `<p class="hint">This page is built with ${esc(after.builder ?? 'a page builder')}, so only its title is changed. Body fixes need to be made in the builder.</p>` : ''}` : isMeta ? `
       <div class="diff-grid">
         <div class="diff-head"></div><div class="diff-head">Now on the site</div><div class="diff-head">Proposed</div>
         ${META_FIELDS.map((f) => {
@@ -702,16 +716,16 @@ function approvalCard(a, { showClient = false } = {}) {
       </div>`;
   return `<div class="card approval-card" data-aid="${esc(a.id)}" data-kind="${esc(a.kind)}">
     <div class="approval-head">
-      <div class="approval-tags">${clientTag}<span class="badge outline">${isMeta ? 'Title and description' : 'New blog post'}</span></div>
+      <div class="approval-tags">${clientTag}<span class="badge outline">${isOnpage ? 'On-page fixes' : isMeta ? 'Title and description' : 'New blog post'}</span></div>
       <div class="approval-title">${esc(a.post_title || after.title || 'Untitled page')}</div>
       <div class="hint" style="margin:0">Drafted ${when(a.created_at)}</div>
     </div>
     <div class="approval-body">${body}</div>
     <div class="approval-foot">
-      <button class="btn btn-primary btn-sm" data-act="approve">${icon('check')}${isMeta ? 'Approve and publish' : 'Publish post'}</button>
+      <button class="btn btn-primary btn-sm" data-act="approve">${icon('check')}${isOnpage ? 'Approve and apply' : isMeta ? 'Approve and publish' : 'Publish post'}</button>
       <button class="btn btn-ghost-destructive btn-sm" data-act="reject">${icon('x')}Reject</button>
-      ${isMeta ? '' : draftEditLink(a, after)}
-      <span class="hint approval-note">${isMeta ? 'Publishing writes this to WordPress and checks that it saved.' : 'Publishing makes the WordPress draft live as it is. Edit it in WordPress first if needed.'}</span>
+      ${isMeta || isOnpage ? '' : draftEditLink(a, after)}
+      <span class="hint approval-note">${isOnpage ? 'Applying writes these fixes to WordPress. You can undo them from Changes.' : isMeta ? 'Publishing writes this to WordPress and checks that it saved.' : 'Publishing makes the WordPress draft live as it is. Edit it in WordPress first if needed.'}</span>
     </div>
   </div>`;
 }
@@ -853,7 +867,7 @@ real_questions: [the questions their customers actually ask]`;
 
 async function renderVoiceTab(body, id) {
   body.innerHTML = skRows(3);
-  const { versions } = await api(`/api/clients/${id}/voice`);
+  const { versions, history = [], client_locked: locked } = await api(`/api/clients/${id}/voice`);
   const active = versions.find((v) => v.active) ?? versions[0];
   let card = {};
   try { card = JSON.parse(active?.content ?? '{}'); } catch { card = {}; }
@@ -865,9 +879,13 @@ async function renderVoiceTab(body, id) {
         <div class="card-desc">Standing instructions for this client. Every AI task follows them: titles, descriptions, posts and reports. The built-in SEO rules still apply, such as title length and never inventing prices.</div></div>
       <div class="card-content">
         <textarea class="textarea" id="vc_global_prompt" rows="7" maxlength="4000" placeholder="For example: Write in a warm, expert tone for factory owners. Say &quot;genset&quot;, not &quot;generator&quot;. Use Indian English spelling. Mention our 24-hour service line only where it fits. Never compare us with competitors.">${esc(card.global_prompt ?? '')}</textarea>
-        <div class="hint"><span id="vcCount">0</span> / 4000 characters. Clients don't see this prompt in their portal.</div>
+        <div class="hint"><span id="vcCount">0</span> / 4000 characters. Clients don't see this prompt, the competitor list or the claims list, and can't change them. This prompt outranks the client's own instructions.</div>
       </div>
     </div>
+    <div class="card" style="margin-bottom:1rem"><div class="card-content row" style="justify-content:space-between;gap:1rem;flex-wrap:wrap;padding-top:1rem">
+      <div><div class="card-title">Client editing</div><div class="hint" style="margin:.2rem 0 0">The client's account owner can edit tone, audience, words and their own instructions in their portal. Viewers can only read them.</div></div>
+      <label class="switch-row"><input type="checkbox" id="vcLock" ${locked ? 'checked' : ''}><span>Lock client editing</span></label>
+    </div></div>
     <div class="grid-main">
       <div class="card">
         <div class="card-header"><div class="card-title">Brand voice, version ${active?.version ?? 0}</div>
@@ -878,7 +896,9 @@ async function renderVoiceTab(body, id) {
           <div><label class="label" for="vc_audience">Audience</label><input class="input" id="vc_audience" value="${esc(card.audience ?? '')}"></div>
           <div><label class="label" for="vc_not_audience">Not for</label><input class="input" id="vc_not_audience" value="${esc(card.not_audience ?? '')}"></div>
           <div><label class="label" for="vc_tone">Tone</label><input class="input" id="vc_tone" value="${esc(card.tone ?? '')}" placeholder="direct, plain, no hype"></div>
-          <div class="grid-2" style="gap:.75rem">${listField('banned_words', 'Words never to use', 'One per line')}${listField('competitors_never_mention', 'Competitors never to name', 'One per line')}</div>
+          <div><label class="label" for="vc_client_prompt">Client's own instructions</label><textarea class="textarea" id="vc_client_prompt" rows="4" maxlength="2000" placeholder="Written by the client in their portal. Your prompt above outranks it.">${esc(card.client_prompt ?? '')}</textarea></div>
+          <div class="grid-2" style="gap:.75rem">${listField('words_to_use', 'Words and phrases to use', 'One per line')}${listField('banned_words', 'Words never to use', 'One per line')}</div>
+          ${listField('competitors_never_mention', 'Competitors never to name (agency only)', 'One per line')}
           <div class="grid-2" style="gap:.75rem">${listField('claims_never_invent', 'Claims never to invent', 'prices, testimonials…')}${listField('proof', 'Real proof the client gave', 'Serving since 1998…')}</div>
           <div class="grid-2" style="gap:.75rem">${listField('good_examples', 'Good copy examples', 'One per line')}${listField('bad_examples', 'Copy to avoid', 'One per line')}</div>
           ${listField('real_questions', 'Real customer questions', 'One per line')}
@@ -889,15 +909,22 @@ async function renderVoiceTab(body, id) {
         </div>
       </div>
       <div class="card">
-        <div class="card-header"><div class="card-title">Version history</div><div class="card-desc">Every change is kept, with who made it.</div></div>
+        <div class="card-header"><div class="card-title">Edit history</div><div class="card-desc">Who changed what, newest first. Every version is kept.</div></div>
         <div class="card-content" style="padding-top:0">
-          ${versions.map((v) => `<div class="artifact-link" style="cursor:default">${icon('mic')}<span>v${v.version} ${v.active ? '<span class="badge success">active</span>' : ''}</span><span class="cmdk-hint">${when(v.created_at)} · ${esc(v.created_by)}</span></div>`).join('') || emptyState('mic', 'No versions yet', 'Save the card to create the first version.')}
+          ${history.length ? voiceHistoryHtml(history, true) : versions.map((v) => `<div class="artifact-link" style="cursor:default">${icon('mic')}<span>v${v.version} ${v.active ? '<span class="badge success">active</span>' : ''}</span><span class="cmdk-hint">${when(v.created_at)} · ${esc(v.created_by)}</span></div>`).join('') || emptyState('mic', 'No versions yet', 'Save the card to create the first version.')}
         </div>
       </div>
     </div>`;
   const gp = $('#vc_global_prompt');
   const count = () => { $('#vcCount').textContent = String(gp.value.length); };
   gp.addEventListener('input', count); count();
+  $('#vcLock').addEventListener('change', async (e) => {
+    const on = e.currentTarget.checked;
+    try {
+      await api(`/api/clients/${id}/settings`, { method: 'PUT', body: { client_voice_locked: on } });
+      toast(on ? 'Client editing locked' : 'Client editing unlocked', on ? 'The client can still read their brand voice.' : 'The account owner can edit it again.');
+    } catch (err) { toast('Not saved', err.message, 'err'); e.currentTarget.checked = !on; }
+  });
   $('#voiceSave').addEventListener('click', async () => {
     const list = (k) => $(`#vc_${k}`).value.split('\n').map((x) => x.trim()).filter(Boolean);
     const content = {
@@ -905,6 +932,7 @@ async function renderVoiceTab(body, id) {
       services: list('services'), cities: list('cities'), banned_words: list('banned_words'), competitors_never_mention: list('competitors_never_mention'),
       claims_never_invent: list('claims_never_invent'), proof: list('proof'), good_examples: list('good_examples'), bad_examples: list('bad_examples'),
       real_questions: list('real_questions'), global_prompt: gp.value,
+      words_to_use: list('words_to_use'), client_prompt: $('#vc_client_prompt').value,
     };
     $('#voiceSave').disabled = true;
     try {
@@ -1119,13 +1147,15 @@ function impactCell(imp) {
   return `<span class="${c >= 0 ? '' : 'text-destructive'}">Clicks ${imp.clicks.before} → ${imp.clicks.after} (${pct(c)})</span><br>
     <span class="text-muted">Position ${imp.position.before || '—'} → ${imp.position.after || '—'}</span>`;
 }
+const changeKind = (k) => (k === 'content' ? 'New post' : k === 'onpage' ? 'On-page fixes' : 'Title and description');
 function changeRows(list, { undo = false } = {}) {
   if (!list.length) return emptyState('rotate', 'No changes yet', 'Applied titles, descriptions and posts show up here with their results.');
   return `<div class="table-wrap"><table class="table"><thead><tr><th>Page</th><th>Change</th><th>Status</th><th>Result</th>${undo ? '<th></th>' : ''}</tr></thead><tbody>
     ${list.map((x) => `<tr>
-      <td><div style="font-weight:500">${esc(x.post_title)}</div><div class="hint">${x.kind === 'content' ? 'New post' : 'Title and description'} · ${day(x.published_at || x.created_at)}</div></td>
+      <td><div style="font-weight:500">${esc(x.post_title)}</div><div class="hint">${changeKind(x.kind)} · ${day(x.published_at || x.created_at)}</div></td>
       <td>${x.kind === 'meta'
         ? `<div class="hint">Before: ${esc(x.before?.title ?? '—')}</div><div>${esc(x.after?.title ?? '')}</div>`
+        : x.kind === 'onpage' ? (x.after?.lines ?? []).slice(0, 4).map((l) => `<div class="hint" style="margin:0">${esc(l)}</div>`).join('')
         : esc(x.after?.title ?? x.post_title)}</td>
       <td>${statusBadge(x.status)}${x.applied_by === 'auto-apply' ? ' <span class="badge outline">Auto</span>' : ''}</td>
       <td style="font-size:.8rem">${impactCell(x.impact)}</td>
@@ -1165,6 +1195,8 @@ async function renderAutomationTab(body, id) {
         <div class="card-content">
           <label class="label">Titles and meta descriptions</label>${modeSel('meta_mode')}
           <label class="label" style="margin-top:.75rem">New blog posts</label>${modeSel('content_mode')}
+          <label class="label" style="margin-top:.75rem">On-page fixes (headings, alt text, intro, internal links)</label>${modeSel('onpage_mode')}
+          <p class="hint">Pages built with Elementor and similar builders only get title fixes. Their body is never edited.</p>
           <label class="label" style="margin-top:.75rem">Protected pages (WordPress ids, comma-separated, always wait for approval)</label>
           <input class="input mono" id="protected_post_ids" value="${esc(s.protected_post_ids.join(', '))}" placeholder="e.g. 2, 15" ${ro ? 'disabled' : ''}>
           ${chk('client_can_approve', 'Let the client owner approve or reject in their portal')}
@@ -1175,7 +1207,10 @@ async function renderAutomationTab(body, id) {
       <div class="card"><div class="card-header"><div class="card-title">Schedule, alerts and roundups</div><div class="card-desc">Times are IST.</div></div>
         <div class="card-content">
           ${chk('run_full', 'Monday 9:00 audit and fixes')}
-          ${chk('run_content', 'Wednesday 9:00 new post draft')}
+          ${chk('run_content', 'Scheduled blog posts on the days below, at 9:00 (17:00 on Friday)')}
+          <div class="row" style="gap:1rem;margin:.4rem 0 0 1.5rem;flex-wrap:wrap" id="postDays">${[['mon', 'Monday'], ['wed', 'Wednesday'], ['fri', 'Friday']].map(([d, l]) => `<label class="row" style="gap:.35rem"><input type="checkbox" value="${d}" ${s.post_days?.includes(d) ? 'checked' : ''} ${ro ? 'disabled' : ''}>${l}</label>`).join('')}
+            <label class="row" style="gap:.35rem">Posts each time <select class="select" id="posts_per_run" style="width:auto" ${ro ? 'disabled' : ''}>${[1, 2, 3].map((n) => `<option ${s.posts_per_run === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label></div>
+          <p class="hint" style="margin-left:1.5rem">Posts follow the blog posts setting: with Approve first they wait for approval, with Auto-apply they go live.</p>
           ${chk('run_report', 'Friday 17:00 report and weekly roundup')}
           <div class="grid-2" style="gap:.75rem">${num('alert_drop_pct', 'Alert when clicks drop by (%)')}${num('stale_approval_days', 'Alert when approvals wait (days)')}</div>
           <label class="label" style="margin-top:.75rem">Email the roundup to (comma-separated)</label>
@@ -1193,7 +1228,8 @@ async function renderAutomationTab(body, id) {
     const ids = $('#protected_post_ids', body).value.split(',').map((x) => x.trim()).filter(Boolean).map(Number);
     try {
       await api(`/api/clients/${id}/settings`, { method: 'PUT', body: {
-        meta_mode: $('#meta_mode', body).value, content_mode: $('#content_mode', body).value, protected_post_ids: ids,
+        meta_mode: $('#meta_mode', body).value, content_mode: $('#content_mode', body).value, onpage_mode: $('#onpage_mode', body).value, protected_post_ids: ids,
+        post_days: $$('#postDays input[type=checkbox]:checked', body).map((x) => x.value), posts_per_run: Number($('#posts_per_run', body).value),
         client_can_approve: $('#client_can_approve', body).checked, seo_plugin: $('#seo_plugin', body).value,
         run_full: $('#run_full', body).checked, run_content: $('#run_content', body).checked, run_report: $('#run_report', body).checked,
         alert_drop_pct: Number($('#alert_drop_pct', body).value), stale_approval_days: Number($('#stale_approval_days', body).value),
@@ -1355,7 +1391,12 @@ function editSiteDialog(id, site) {
 }
 
 /* ---------- Client portal (client logins, and agency preview) ---------- */
-const PORTAL_PAGES = [['', 'Overview', 'dashboard'], ['changes', 'Changes', 'rotate'], ['approvals', 'Approvals', 'clipboard'], ['reports', 'Reports', 'filetext'], ['roundups', 'Roundups', 'inbox'], ['team', 'Team', 'users']];
+const PORTAL_PAGES = [
+  ['', 'Dashboard', 'dashboard', 'Your site'], ['seo', 'SEO health', 'gauge'], ['analytics', 'Analytics', 'chart'],
+  ['skills', 'Skills', 'sparkles', 'SEO tools'], ['playground', 'Playground', 'message'],
+  ['changes', 'Changes', 'rotate', 'Work'], ['approvals', 'Approvals', 'clipboard'], ['reports', 'Reports', 'filetext'], ['roundups', 'Roundups', 'inbox'],
+  ['voice', 'Brand voice', 'mic', 'Account'], ['team', 'Team', 'users'],
+];
 function portalQ(extra = '') {
   const id = isClientUser() ? '' : state.preview;
   const q = [id ? `client_id=${encodeURIComponent(id)}` : '', extra].filter(Boolean).join('&');
@@ -1363,8 +1404,8 @@ function portalQ(extra = '') {
 }
 function renderPortalNav() {
   $('.search-btn').style.display = 'none';
-  $('#sideNav').innerHTML = `<div class="nav-label">${esc(state.me?.client?.name ?? 'Your site')}</div>
-    ${PORTAL_PAGES.filter(([k]) => k !== 'team' || state.me?.role === 'client_owner').map(([k, label, ic]) => `<button class="nav-item" data-nav="#/${k}">${icon(ic)}${label}</button>`).join('')}`;
+  $('#sideNav').innerHTML = `<div class="portal-site">${icon('globe')}<span>${esc(state.me?.client?.name ?? 'Your site')}</span></div>
+    ${PORTAL_PAGES.filter(([k]) => k !== 'team' || state.me?.role === 'client_owner').map(([k, label, ic, group]) => `${group ? `<div class="nav-label">${group}</div>` : ''}<button class="nav-item" data-nav="#/${k}">${icon(ic)}${label}</button>`).join('')}`;
   $$('#sideNav [data-nav]').forEach((b) => b.addEventListener('click', () => { go(b.dataset.nav); $('#sidebar').classList.remove('open'); }));
 }
 async function renderPortal(el, previewId) {
@@ -1375,6 +1416,18 @@ async function renderPortal(el, previewId) {
   el.innerHTML = skCards(3) + skRows(3);
   const top = previewId ? `<div class="alert" style="margin-bottom:1rem"><div class="alert-desc">Preview of what this client sees. <button class="btn btn-ghost btn-sm" onclick="go('#/client/${esc(previewId)}/access')">Back</button></div></div>
     <div class="tabs-list" style="margin-bottom:1rem">${PORTAL_PAGES.filter(([k]) => k !== 'team').map(([k, l, ic]) => `<button class="tabs-trigger ${k === page ? 'active' : ''}" onclick="go('#/portal-preview/${k}')">${icon(ic)}${l}</button>`).join('')}</div>` : '';
+  const T = seoCtxPortal();
+  if (['', 'seo', 'analytics', 'skills', 'playground', 'voice'].includes(page)) {
+    let host = el;
+    if (previewId) { el.innerHTML = top + '<div id="pvBody"></div>'; host = $('#pvBody', el); }
+    if (!previewId) setCrumb([{ label: state.me?.client?.name ?? 'Your site' }, { label: PORTAL_PAGES.find(([k]) => k === page)?.[1] ?? '' }]);
+    if (page === 'seo') return renderSeoHealth(host, T);
+    if (page === 'analytics') return renderAnalyticsPage(host, T);
+    if (page === 'skills') return renderSkillsPage(host, T);
+    if (page === 'playground') return renderPlayground(host, T);
+    if (page === 'voice') return renderPortalVoice(host, T);
+    return renderPortalDashboard(host, T);
+  }
   if (page === 'changes') {
     const r = await api(`/api/portal/changes${q}`);
     el.innerHTML = top + `<div class="page-head"><div><div class="page-title">Changes on your site</div><div class="page-desc">What was improved, and how each page did in Google 28 days later.</div></div></div>${changeRows(r.changes)}`;
@@ -1385,7 +1438,9 @@ async function renderPortal(el, previewId) {
     el.innerHTML = top + `<div class="page-head"><div><div class="page-title">Waiting for approval</div><div class="page-desc">${perm.can_approve ? 'You can approve or reject these yourself.' : 'Your agency reviews these before anything goes live.'}</div></div></div>
       ${r.approvals.length ? r.approvals.map((a) => `<div class="card" style="margin-bottom:.75rem"><div class="card-content">
         <div style="font-weight:500">${esc(a.post_title)}</div>
-        ${a.kind === 'meta' ? `<div class="hint">Now: ${esc(a.before?.title ?? '—')}</div><div>Proposed: ${esc(a.after?.title ?? '')}</div><div class="hint">${esc(a.after?.description ?? '')}</div>` : `<div>New post draft: ${esc(a.after?.title ?? a.post_title)}</div>`}
+        ${a.kind === 'meta' ? `<div class="hint">Now: ${esc(a.before?.title ?? '—')}</div><div>Proposed: ${esc(a.after?.title ?? '')}</div><div class="hint">${esc(a.after?.description ?? '')}</div>`
+          : a.kind === 'onpage' ? `<div class="hint">On-page fixes</div><ul class="plain-list">${(a.after?.lines ?? []).map((l) => `<li>${esc(l)}</li>`).join('')}</ul>${a.after?.body_editable === false ? '<div class="hint">Built with a page builder, so only the title changes.</div>' : ''}`
+          : `<div>New post draft: ${esc(a.after?.title ?? a.post_title)}</div>`}
         ${perm.can_approve ? `<div class="row" style="margin-top:.75rem"><button class="btn btn-primary btn-sm" data-pa="${esc(a.id)}">Approve</button><button class="btn btn-outline btn-sm" data-pr="${esc(a.id)}">Reject</button></div>` : ''}
       </div></div>`).join('') : emptyState('clipboard', 'Nothing waiting', 'New suggestions show up here.')}`;
     $$('[data-pa]', el).forEach((b) => b.addEventListener('click', async () => { try { await api(`/api/portal/approvals/${b.dataset.pa}/approve`, { method: 'POST' }); toast('Approved and live'); render(); } catch (e) { toast('Failed', e.message, 'err'); } }));
@@ -1422,18 +1477,7 @@ async function renderPortal(el, previewId) {
     $$('[data-pdel]', el).forEach((b) => b.addEventListener('click', () => confirmDialog('Remove this viewer?', 'They can no longer sign in.', 'Remove', async () => { await api(`/api/portal/users/${b.dataset.pdel}`, { method: 'DELETE' }); render(); })));
     return;
   }
-  const [ov, goals] = await Promise.all([api(`/api/portal/overview${q}`), api(`/api/portal/goals${q}`)]);
-  setCrumb([{ label: ov.client.name }]);
-  const g = ov.analytics?.gsc, a4 = ov.analytics?.ga4;
-  const ch = (l, p, k) => (l && p && l !== p ? `${pct(diffPct(p[k], l[k]))} vs last week` : 'first week of data');
-  el.innerHTML = top + `<div class="page-head"><div><div class="page-title">${esc(ov.client.name)}</div><div class="page-desc mono">${esc(ov.site?.wp_url ?? '')}</div></div></div>
-    <div class="kpis">
-      ${kpi('Google clicks · 28 days', g?.latest?.clicks ?? '—', g?.latest ? ch(g.latest, g.previous, 'clicks') : 'Search Console not connected yet', 'trendup')}
-      ${kpi('Website visits · 28 days', a4?.latest?.sessions ?? '—', a4?.latest ? ch(a4.latest, a4.previous, 'sessions') : 'Analytics not connected yet', 'activity')}
-      ${kpi('Leads and key actions', a4?.latest?.key_events ?? '—', a4?.latest ? ch(a4.latest, a4.previous, 'key_events') : '—', 'sparkles')}
-      ${kpi('Improvements · 30 days', ov.counts?.changes_30d ?? 0, `${ov.counts?.waiting_approval ?? 0} waiting for approval`, 'check')}
-    </div>
-    ${goals.goals.length ? `<div class="card" style="margin-top:1rem"><div class="card-header"><div class="card-title">Goals</div></div><div class="card-content" style="padding-top:0">${goalBars(goals.goals)}</div></div>` : ''}`;
+  return renderPortalDashboard(el, T);
 }
 
 /* ---------- init ---------- */

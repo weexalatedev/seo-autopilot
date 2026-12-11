@@ -8,6 +8,7 @@ import { auditSinglePage, scoreAudit, type AuditPage, type SiteSignals } from '.
 import { routeText, safePublicUrl, findPage } from '../src/skills';
 import { demoDetail, rangeFor, analyticsDetail } from '../src/analytics-detail';
 import { systemFromVoice } from '../src/agents/common';
+import { voiceChanges } from '../src/voice';
 import { postForDay } from '../src/cron';
 import type { Env, JobMessage } from '../src/types';
 import type { LitePage } from '../src/agents/auditor';
@@ -221,6 +222,11 @@ describe('scheduled posting', () => {
 // ---------------------------------------------------------------- brand voice: client editing, agency layer, lock, history
 
 describe('client brand voice', () => {
+  it('treats empty and missing fields as the same when listing changes', () => {
+    expect(voiceChanges({ tone: 'plain' } as any, { tone: 'plain', global_prompt: '', words_to_use: [] } as any)).toEqual([]);
+    expect(voiceChanges({ tone: 'plain' } as any, { tone: 'warm', client_prompt: 'Hi' } as any)).toEqual(['client_prompt', 'tone']);
+  });
+
   const agencyCard = {
     business: 'Gensets', services: ['genset service'], cities: ['Vapi'], audience: 'factories', tone: 'plain',
     banned_words: ['cheap'], competitors_never_mention: ['RivalCo'], claims_never_invent: ['ISO certified'],
