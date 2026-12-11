@@ -19,7 +19,7 @@ workRoutes.post('/api/clients/:id/runs', async (c) => {
   await ensureSchema(c.env.DB);
   const b = await c.req.json<{ type?: RunType }>().catch(() => ({ type: 'full' as RunType }));
   const type: RunType = (b.type as RunType) ?? 'full';
-  if (!['full', 'content', 'report'].includes(type)) return c.json({ error: 'type must be full | content | report' }, 400);
+  if (!['full', 'content', 'report', 'audit'].includes(type)) return c.json({ error: 'type must be full | content | report | audit' }, 400);
   try {
     const runId = await startRun(c.env, { clientId: c.req.param('id'), type, triggeredBy: 'manual' });
     return c.json({ ok: true, run_id: runId, type }, 202);

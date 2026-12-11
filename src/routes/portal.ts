@@ -14,6 +14,8 @@ import { listChanges } from '../impacts';
 import { goalsFor } from '../roundup';
 import { getSettings } from '../settings';
 import { publishApproval, rejectApproval } from '../publish';
+import { activeVoice, saveVoiceVersion, voiceHistory } from '../voice-store';
+import { AGENCY_FIELDS, CLIENT_FIELDS, CLIENT_PROMPT_MAX, clientVoiceView, mergeClientVoice } from '../voice';
 
 export const portalRoutes = new Hono<AppEnv>();
 
@@ -128,10 +130,34 @@ portalRoutes.get('/api/portal/reports/:rid/pdf', async (c) => {
 portalRoutes.get('/api/portal/voice', async (c) => {
   const id = portalClient(c);
   if (!id) return need(c);
-  const row = await one<any>(c.env.DB, 'SELECT version, content, created_at FROM voice_cards WHERE client_id = ?1 AND active = 1 ORDER BY version DESC LIMIT 1', id);
-  const content = row ? safeJson(row.content) : null;
-  if (content && typeof content === 'object') delete (content as Record<string, unknown>).global_prompt; // agency-internal
-  return c.json({ voice: row ? { version: row.version, content, updated_at: row.created_at } : null });
+  const a = c.get('actor')!;
+  const cur = await activeVoice(c.env.DB, id);
+  const settings = await getSettings(c.env, id);
+  const locked = settings.client_voice_locked;
+  const agency = isAgencyRole(a.role) || a.kind === 'master';
+  return c.json({
+    voice: cur ? { version: cur.version, content: clientVoiceView(cur.card), updated_at: cur.created_at } : null,
+    locked,
+    // Client owners edit unless the agency locked it. Viewers only look. Agency previews read-only here.
+    editable: a.role === 'client_owner' && !locked,
+    fields: CLIENT_FIELDS,
+    prompt_max: CLIENT_PROMPT_MAX,
+    history: await voiceHistory(c.env.DB, id, !agency),
+  });
+});
+
+portalRoutes.put('/api/portal/voice', async (c) => {
+  const a = c.get('actor')!;
+  if (a.role !== 'client_owner' || !a.clientId) return c.json({ error: 'only the client account owner can change the brand voice' }, 403);
+  const id = a.clientId;
+  const settings = await getSettings(c.env, id);
+  if (settings.client_voice_locked) return c.json({ error: 'your agency has locked brand voice editing for this account' }, 403);
+  const b = await c.req.json<{ content: unknown }>().catch(() => ({ content: null }));
+  const cur = await activeVoice(c.env.DB, id);
+  const merged = mergeClientVoice(cur?.card ?? null, b?.content);
+  if (!merged.ok) return c.json({ error: merged.error }, 400);
+  const r = await saveVoiceVersion(c.env.DB, id, merged.card, { label: actorLabel(a), role: a.role, email: a.email ?? 'client' });
+  return c.json({ ok: true, version: r.version, changed: r.fields.filter((f) => !(AGENCY_FIELDS as readonly string[]).includes(f)) });
 });
 
 // ---------- the client's own team: owners add and remove view-only logins ----------

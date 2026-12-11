@@ -1,7 +1,8 @@
 // Pipeline: one run = many queue messages, one step at a time, so nothing ever
 // hits Workers CPU limits and every step is logged (blueprint §01).
-//   full:    audit → strategist → meta → reporter
-//   content: content (uses the latest calendar)
+//   full:    audit → strategist → meta → onpage → reporter
+//   audit:   audit (score the site and every page, nothing else)
+//   content: content (uses the latest calendar, or a topic from the Skills page)
 //   report:  reporter
 // Every step runs under the site's Durable Object lock. Kill switch / cap hits
 // pause the run and raise an alert row — they never silently overspend.
@@ -11,9 +12,11 @@ import { ensureSchema } from './schema';
 import { exec, many, one, nowIso } from './db';
 import { newId } from './ids';
 import { finishStep, loadCtx, logAgent, startStep } from './agents/common';
-import { runAuditor, type AuditIssue } from './agents/auditor';
+import { runAuditor, type AuditIssue, type LitePage } from './agents/auditor';
 import { runStrategist } from './agents/strategist';
 import { runMetaAgent } from './agents/meta';
+import { runOnPageAgent } from './agents/onpage';
+import { getSettings } from './settings';
 import { runContentAgent } from './agents/content';
 import { runReporter } from './agents/reporter';
 import { withSiteLock, RunBusyError } from './do';
@@ -27,7 +30,7 @@ import { generateRoundup } from './roundup';
 
 const LOCK_MAX_WAIT = 10;
 
-export async function startRun(env: Env, opts: { clientId: string; type: RunType; triggeredBy: 'cron' | 'manual' | 'webhook' }): Promise<string> {
+export async function startRun(env: Env, opts: { clientId: string; type: RunType; triggeredBy: 'cron' | 'manual' | 'webhook'; payload?: Record<string, unknown> }): Promise<string> {
   await ensureSchema(env.DB);
   const client = await one<{ id: string; status: string; kill_switch: number }>(
     env.DB, 'SELECT id, status, kill_switch FROM clients WHERE id = ?1', opts.clientId
@@ -45,7 +48,7 @@ export async function startRun(env: Env, opts: { clientId: string; type: RunType
     'INSERT INTO runs (id, client_id, site_id, type, status, triggered_by, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)',
     runId, opts.clientId, site.id, opts.type, 'queued', opts.triggeredBy, nowIso()
   );
-  await env.JOBS.send({ kind: 'run.start', runId, clientId: opts.clientId, siteId: site.id });
+  await env.JOBS.send({ kind: 'run.start', runId, clientId: opts.clientId, siteId: site.id, ...(opts.payload ? { payload: opts.payload } : {}) });
   return runId;
 }
 
@@ -54,6 +57,7 @@ function agentFor(kind: JobMessage['kind']): AgentName {
     case 'audit': return 'auditor';
     case 'strategist': return 'strategist';
     case 'meta': return 'meta';
+    case 'onpage': return 'onpage';
     case 'content': return 'content';
     case 'report': return 'reporter';
     default: return 'auditor';
@@ -108,7 +112,7 @@ async function runStep(env: Env, msg: JobMessage): Promise<JobMessage['kind'] | 
     if (msg.kind === 'audit') {
       const { summary } = await runAuditor(ctx);
       detail = JSON.stringify(summary);
-      next = 'strategist';
+      next = run?.type === 'audit' ? null : 'strategist';
     } else if (msg.kind === 'strategist') {
       const audit = await auditForRun(env, msg.runId, ctx);
       const r = await runStrategist(ctx, audit.pages);
@@ -127,14 +131,37 @@ async function runStep(env: Env, msg: JobMessage): Promise<JobMessage['kind'] | 
         const auto = await autoApplyRun(env, msg.clientId, msg.runId, 'meta');
         if (auto.applied || auto.failed || auto.held) detail += ` auto-applied=${auto.applied} failed=${auto.failed} held(protected)=${auto.held}`;
       }
+      next = run?.type === 'full' ? 'onpage' : null;
+    } else if (msg.kind === 'onpage') {
+      if ((await modeFor(env, msg.clientId, 'onpage')) === 'off') {
+        detail = 'skipped: on-page edits are switched off for this client';
+      } else {
+        const audit = await auditForRun(env, msg.runId, ctx);
+        const r = await runOnPageAgent(ctx, audit.pages, { limit: 5 });
+        ai = r.ai;
+        detail = `drafted=${r.drafted} skipped=${r.skipped}`;
+        const auto = await autoApplyRun(env, msg.clientId, msg.runId, 'onpage');
+        if (auto.applied || auto.failed || auto.held) detail += ` auto-applied=${auto.applied} failed=${auto.failed} held(protected)=${auto.held}`;
+      }
       next = run?.type === 'full' ? 'report' : null;
     } else if (msg.kind === 'content') {
       if ((await modeFor(env, msg.clientId, 'content')) === 'off') {
         detail = 'skipped: new posts are switched off for this client';
       } else {
-        const r = await runContentAgent(ctx);
-        detail = r.draftedTitle ? `drafted: ${r.draftedTitle}` : `skipped: ${r.reason ?? 'nothing to draft'}`;
-        ai = r.ai;
+        const topic = typeof msg.payload?.topic === 'string' ? msg.payload.topic : undefined;
+        const n = topic ? 1 : (await getSettings(env, msg.clientId)).posts_per_run;
+        const drafted: string[] = [];
+        let reason = '';
+        const sum = { tokensIn: 0, tokensOut: 0, costPaise: 0, model: '' };
+        for (let i = 0; i < n; i++) {
+          const r = await runContentAgent(ctx, { topic });
+          if (r.ai.model) sum.model = r.ai.model;
+          sum.tokensIn += r.ai.tokensIn ?? 0; sum.tokensOut += r.ai.tokensOut ?? 0; sum.costPaise += r.ai.costPaise ?? 0;
+          if (!r.draftedTitle) { reason = r.reason ?? 'nothing to draft'; break; }
+          drafted.push(r.draftedTitle);
+        }
+        detail = drafted.length ? `drafted: ${drafted.join(' | ')}` : `skipped: ${reason}`;
+        ai = sum;
         const auto = await autoApplyRun(env, msg.clientId, msg.runId, 'content');
         if (auto.applied || auto.failed) detail += ` auto-published=${auto.applied} failed=${auto.failed}`;
       }
@@ -167,7 +194,7 @@ async function runStep(env: Env, msg: JobMessage): Promise<JobMessage['kind'] | 
   return next;
 }
 
-interface AuditArtifact { summary: Record<string, number>; issues: AuditIssue[]; pages: WpPage[] }
+interface AuditArtifact { summary: Record<string, number>; issues: AuditIssue[]; pages: LitePage[] }
 
 async function auditForRun(env: Env, runId: string, ctx: Awaited<ReturnType<typeof loadCtx>>): Promise<AuditArtifact> {
   const art = await many<{ content: string }>(

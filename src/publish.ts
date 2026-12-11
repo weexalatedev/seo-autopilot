@@ -8,7 +8,8 @@ import { newId } from './ids';
 import { withSiteLock } from './do';
 import { decryptSecret } from './crypto';
 import { effectiveSeoPlugin, getSettings } from './settings';
-import { applyMeta, publishPost, setPostStatus, type WpSite } from './wp';
+import { applyMeta, getPageRaw, isDemo, publishPost, setPostStatus, writePage, type WpSite } from './wp';
+import { applyOnPageOps, describeOps, hashText, type OnPageOps } from './onpage';
 
 export type PublishResult = { ok: true; status: 'published' | 'reverted' | 'rejected' } | { ok: false; status: number; error: string };
 
@@ -70,7 +71,22 @@ export async function publishApproval(
   try {
     const wp = await loadWp(env, apr.site_id);
     await runLocked(env, apr.site_id, `approve:${apr.id}`, !!opts.lockHeld, async () => {
-      if (apr.kind === 'meta') {
+      if (apr.kind === 'onpage') {
+        if (!apr.post_id) throw new Error('page id missing');
+        const wpType = after.wp_type === 'post' ? 'post' : 'page';
+        const ops = (after.ops ?? {}) as OnPageOps;
+        const cur = await getPageRaw(env, wp, apr.post_id, wpType);
+        if (cur.raw.length > 400_000) throw new Error('this page is too large to edit safely here; make the change in WordPress');
+        const res = after.body_editable === false ? null : applyOnPageOps(cur.raw, ops);
+        const newTitle = typeof ops.title === 'string' && ops.title.trim() && ops.title !== cur.title ? ops.title : undefined;
+        if (!newTitle && !res?.changed) throw new Error('nothing left to change on this page (it may have been fixed already)');
+        const w = await writePage(env, wp, apr.post_id, wpType, { title: newTitle, content: res?.changed ? res.content : undefined });
+        if (!w.verified) throw new Error('WP verification failed after the on-page edit — check the page in WordPress (Revisions) before retrying');
+        // Keep what undo needs: the exact body and title before, and a fingerprint of the body after.
+        apr.before_json = JSON.stringify({ title: cur.title, raw: res?.changed ? cur.raw : null, raw_after_hash: res?.changed ? hashText(res.content) : null });
+        after.applied = [...(newTitle ? [`Page title changed to "${newTitle}"`] : []), ...(res?.applied ?? [])];
+        if (cur.link) after.link = cur.link;
+      } else if (apr.kind === 'meta') {
         if (!apr.post_id) throw new Error('page id missing');
         const info = await pageInfo(env, apr);
         const result = await applyMeta(env, wp, apr.post_id, info.wpType, {
@@ -100,10 +116,20 @@ export async function publishApproval(
   const now = nowIso();
   await exec(
     env.DB,
-    `UPDATE approvals SET status = 'published', after_json = ?2, edits_json = ?3, approved_by = ?4, approved_at = ?5, published_at = ?5 WHERE id = ?1`,
-    aprId, JSON.stringify(after), opts.edits ? JSON.stringify(opts.edits) : null, opts.by, now
+    `UPDATE approvals SET status = 'published', after_json = ?2, edits_json = ?3, approved_by = ?4, approved_at = ?5, published_at = ?5, before_json = ?6 WHERE id = ?1`,
+    aprId, JSON.stringify(after), opts.edits ? JSON.stringify(opts.edits) : null, opts.by, now, apr.before_json
   );
   const before = apr.before_json ? JSON.parse(apr.before_json) : null;
+  if (apr.kind === 'onpage') {
+    await insert(env.DB, 'agent_logs', {
+      id: newId('log'), client_id: apr.client_id, run_id: apr.run_id, agent: opts.auto ? 'publisher' : 'you',
+      action: opts.auto ? `Auto-applied on-page fixes for "${apr.post_title}"` : `Approved on-page fixes for "${apr.post_title}"`,
+      before_val: before?.title ? String(before.title) : null,
+      after_val: ((after.applied as string[] | undefined) ?? describeOps((after.ops ?? {}) as OnPageOps)).join(' · ').slice(0, 1000),
+      cost_paise: 0, status: opts.auto ? 'done' : 'approved', created_at: now,
+    });
+    return { ok: true, status: 'published' };
+  }
   await insert(env.DB, 'agent_logs', {
     id: newId('log'), client_id: apr.client_id, run_id: apr.run_id, agent: opts.auto ? 'publisher' : 'you',
     action: opts.auto ? `Auto-applied ${apr.kind} change for "${apr.post_title}"` : `Approved ${apr.kind} change for "${apr.post_title}"`,
@@ -124,7 +150,22 @@ export async function revertApproval(env: Env, aprId: string, opts: { by: string
   try {
     const wp = await loadWp(env, apr.site_id);
     await withSiteLock(env, apr.site_id, `revert:${apr.id}`, async () => {
-      if (apr.kind === 'meta') {
+      if (apr.kind === 'onpage') {
+        if (!apr.post_id) throw new Error('page id missing');
+        const wpType = after.wp_type === 'post' ? 'post' : 'page';
+        const cur = await getPageRaw(env, wp, apr.post_id, wpType);
+        const patch: { title?: string; content?: string } = {};
+        if (typeof before.raw === 'string') {
+          // Demo fixtures never change, so there is nothing to compare against there.
+          if (before.raw_after_hash && !isDemo(env, wp.url) && hashText(cur.raw) !== before.raw_after_hash) {
+            throw new Error('this page was edited after the change, so undoing it here could lose those edits. Use Revisions in WordPress instead');
+          }
+          patch.content = before.raw;
+        }
+        if (typeof before.title === 'string' && before.title !== cur.title) patch.title = before.title;
+        const w = await writePage(env, wp, apr.post_id, wpType, patch);
+        if (!w.verified) throw new Error('WP verification failed after undo — check the page manually');
+      } else if (apr.kind === 'meta') {
         if (!apr.post_id) throw new Error('page id missing');
         const wpType = after.wp_type === 'post' ? 'post' : (await pageInfo(env, apr)).wpType;
         const result = await applyMeta(env, wp, apr.post_id, wpType, {
@@ -150,8 +191,8 @@ export async function revertApproval(env: Env, aprId: string, opts: { by: string
   await exec(env.DB, `UPDATE approvals SET status = 'reverted', reject_reason = ?2 WHERE id = ?1`, aprId, `undone by ${opts.by} at ${nowIso()}`);
   await insert(env.DB, 'agent_logs', {
     id: newId('log'), client_id: apr.client_id, run_id: apr.run_id, agent: 'you',
-    action: apr.kind === 'meta' ? `Undid title/description change for "${apr.post_title}"` : `Moved "${apr.post_title}" back to draft`,
-    before_val: String(after.title ?? ''), after_val: apr.kind === 'meta' ? String(before.title ?? '(none)') : 'draft',
+    action: apr.kind === 'meta' ? `Undid title/description change for "${apr.post_title}"` : apr.kind === 'onpage' ? `Undid on-page fixes for "${apr.post_title}"` : `Moved "${apr.post_title}" back to draft`,
+    before_val: String(after.title ?? ''), after_val: apr.kind === 'content' ? 'draft' : String(before.title ?? '(none)'),
     cost_paise: 0, status: 'done', created_at: nowIso(),
   });
   return { ok: true, status: 'reverted' };

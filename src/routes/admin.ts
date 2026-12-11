@@ -6,8 +6,9 @@ import type { Env } from '../types';
 import { ensureSchema } from '../schema';
 import { exec, insert, many, nowIso, one } from '../db';
 import { newId, istMonth } from '../ids';
+import { saveVoiceVersion, voiceHistory } from '../voice-store';
 import { encryptSecret } from '../crypto';
-import type { AppEnv } from '../auth';
+import { actorLabel, type AppEnv } from '../auth';
 import { detectSeoPlugin, probeSite, type WpSite } from '../wp';
 import { effectiveSeoPlugin, getSettings, saveSettings, validateSettings } from '../settings';
 import { bootstrap } from '../seed';
@@ -207,7 +208,9 @@ adminRoutes.get('/api/clients/:id/voice', async (c) => {
     'SELECT id, version, active, content, created_by, created_at FROM voice_cards WHERE client_id = ?1 ORDER BY version DESC',
     id
   );
-  return c.json({ versions: cards });
+  const history = await voiceHistory(c.env.DB, id, false);
+  const settings = await getSettings(c.env, id).catch(() => null);
+  return c.json({ versions: cards, history, client_locked: !!settings?.client_voice_locked });
 });
 
 adminRoutes.put('/api/clients/:id/voice', async (c) => {
@@ -216,14 +219,12 @@ adminRoutes.put('/api/clients/:id/voice', async (c) => {
   const norm = normalizeVoiceCard(b?.content);
   if (!norm.ok) return c.json({ error: norm.error }, 400);
   if (!(await one(c.env.DB, 'SELECT id FROM clients WHERE id = ?1', id))) return c.json({ error: 'not found' }, 404);
-  await exec(c.env.DB, 'UPDATE voice_cards SET active = 0 WHERE client_id = ?1', id);
-  const cur = await one<{ version: number }>(c.env.DB, 'SELECT MAX(version) AS version FROM voice_cards WHERE client_id = ?1', id);
-  await insert(c.env.DB, 'voice_cards', {
-    id: newId('vc'), client_id: id, version: (cur?.version ?? 0) + 1, active: 1,
-    content: JSON.stringify(norm.card), created_by: c.get('actor')?.email ?? 'agency', created_at: nowIso(),
-  });
+  const a = c.get('actor');
   // Versioned: old runs keep the version they used, future runs use this one (§02).
-  return c.json({ ok: true });
+  const r = await saveVoiceVersion(c.env.DB, id, norm.card, {
+    label: a ? actorLabel(a) : 'agency', role: a?.kind === 'master' ? 'master' : (a?.role ?? 'agency_admin'), email: a?.email ?? 'agency',
+  });
+  return c.json({ ok: true, version: r.version, changed: r.fields });
 });
 
 adminRoutes.get('/api/clients/:id/snapshots', async (c) => {

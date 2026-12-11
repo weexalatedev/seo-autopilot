@@ -48,6 +48,13 @@ export function systemFromVoice(voice: VoiceCardContent | null): string {
     '- If the facts are missing, return {"needs_info": "..."} instead of guessing.',
   ].join('\n');
   if (!voice) return rules;
+  const own = voice.client_prompt?.trim()
+    ? [
+        "CLIENT'S OWN PROMPT (written by the client about their business and how they like to sound. Follow it where it",
+        'does not conflict with the agency prompt or the GLOBAL SEO RULES, which both outrank it):',
+        voice.client_prompt.trim(),
+      ].join('\n')
+    : '';
   const standing = voice.global_prompt?.trim()
     ? [
         'CLIENT GLOBAL PROMPT (standing instructions from the agency for every piece of work for this client:',
@@ -62,6 +69,7 @@ export function systemFromVoice(voice: VoiceCardContent | null): string {
     `- Cities served: ${voice.cities.join(', ')}`,
     `- Audience: ${voice.audience}. Do NOT sell to: ${voice.not_audience}`,
     `- Tone: ${voice.tone}`,
+    `- Words and phrases to use: ${(voice.words_to_use ?? []).join(', ') || '(none)'}`,
     `- Banned words (never use): ${voice.banned_words.join(', ') || '(none)'}`,
     `- Competitors never to mention: ${voice.competitors_never_mention.join(', ') || '(none)'}`,
     `- Claims/prices never to invent: ${voice.claims_never_invent.join(', ') || '(none)'}`,
@@ -70,7 +78,7 @@ export function systemFromVoice(voice: VoiceCardContent | null): string {
     `- Bad copy examples to avoid: ${voice.bad_examples.join(' | ') || '(none)'}`,
     `- Real customer questions: ${voice.real_questions.join(' | ') || '(none)'}`,
   ].join('\n');
-  return standing ? `${card}\n\n${standing}\n\n${rules}` : `${card}\n\n${rules}`;
+  return [card, own, standing, rules].filter(Boolean).join('\n\n');
 }
 
 export async function startStep(env: Env, runId: string, agent: AgentName): Promise<string> {

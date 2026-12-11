@@ -43,6 +43,10 @@ export interface WpPage {
   meta_title: string | null;
   meta_description: string | null;
   focus_keyword: string | null;
+  /** Rendered body HTML (for the audit). Not stored in the audit artifact. */
+  html?: string;
+  /** Raw body as saved in WordPress (for on-page edits). Not stored in the audit artifact. */
+  raw?: string;
 }
 
 function stripHtml(html: string): string {
@@ -54,7 +58,7 @@ function stripHtml(html: string): string {
     .trim();
 }
 
-function isDemo(env: Env, url: string): boolean {
+export function isDemo(env: Env, url: string): boolean {
   return env.DEMO_MODE === '1' || /\.demo\./i.test(url) || url.includes('demo.wp.local');
 }
 
@@ -90,6 +94,8 @@ export async function listContent(env: Env, site: WpSite): Promise<WpPage[]> {
         slug: r.slug ?? '',
         excerpt: stripHtml(r.excerpt?.rendered ?? ''),
         content: stripHtml(r.content?.rendered ?? ''),
+        html: String(r.content?.rendered ?? '').slice(0, 200_000),
+        raw: String(r.content?.raw ?? r.content?.rendered ?? '').slice(0, 200_000),
         modified: r.modified ?? '',
         meta_title: seo.title,
         meta_description: seo.description,
@@ -159,6 +165,35 @@ export async function applyMeta(env: Env, site: WpSite, postId: number, wpType: 
   return { applied: true, verified: after.title === meta.title && after.description === meta.description, before };
 }
 
+/** Read one page or post's raw body and title (context=edit). */
+export async function getPageRaw(env: Env, site: WpSite, postId: number, wpType: 'page' | 'post'): Promise<{ raw: string; title: string; rendered: string; link: string }> {
+  if (isDemo(env, site.url)) {
+    const p = demoPages().find((x) => x.id === postId);
+    if (!p) throw new Error('page not found');
+    return { raw: p.raw ?? '', title: p.title, rendered: p.html ?? '', link: p.link };
+  }
+  const res = await wpFetch(site, `/wp-json/wp/v2/${wpType === 'post' ? 'posts' : 'pages'}/${postId}?context=edit`);
+  if (!res.ok) throw new Error(`WP read failed: ${res.status}`);
+  const b = await res.json<any>();
+  return { raw: String(b.content?.raw ?? ''), title: String(b.title?.raw ?? stripHtml(b.title?.rendered ?? '')), rendered: String(b.content?.rendered ?? ''), link: String(b.link ?? '') };
+}
+
+/** Write a page's title and/or raw body, then VERIFY by reading it back. Never retries blind. */
+export async function writePage(env: Env, site: WpSite, postId: number, wpType: 'page' | 'post', patch: { title?: string; content?: string }): Promise<{ verified: boolean }> {
+  if (isDemo(env, site.url)) return { verified: true };
+  const base = `/wp-json/wp/v2/${wpType === 'post' ? 'posts' : 'pages'}/${postId}`;
+  const body: Record<string, string> = {};
+  if (patch.title !== undefined) body.title = patch.title;
+  if (patch.content !== undefined) body.content = patch.content;
+  if (!Object.keys(body).length) return { verified: true };
+  const res = await wpFetch(site, base, { method: 'POST', body: JSON.stringify(body) });
+  if (!res.ok) throw new Error(`WP page write failed: ${res.status} ${(await res.text()).slice(0, 200)}`);
+  const check = await (await wpFetch(site, `${base}?context=edit`)).json<any>();
+  const okTitle = patch.title === undefined || String(check.title?.raw ?? '') === patch.title;
+  const okBody = patch.content === undefined || String(check.content?.raw ?? '') === patch.content;
+  return { verified: okTitle && okBody };
+}
+
 /** Which SEO plugin is active, from the REST namespaces the site advertises. null when neither is found. */
 export async function detectSeoPlugin(env: Env, site: WpSite): Promise<{ plugin: SeoPlugin | null; detail: string }> {
   if (isDemo(env, site.url)) return { plugin: 'rank_math', detail: 'demo mode' };
@@ -211,22 +246,35 @@ export async function probeSite(env: Env, site: WpSite): Promise<{ ok: boolean; 
 }
 
 /** Demo fixtures: a believable local-business site with real SEO gaps. */
-function demoPages(): WpPage[] {
-  const P = (id: number, wp_type: 'page' | 'post', title: string, slug: string, extract: string, mt: string | null, md: string | null, fk: string | null): WpPage => ({
-    id, wp_type, title, link: `https://demo.wp.local/${slug}/`, slug,
-    excerpt: extract, content: `${extract} We serve Vapi, Valsad and nearby areas. <img src="garage.jpg"> <img src="team.jpg">`,
-    modified: '2026-11-20T10:00:00', meta_title: mt, meta_description: md, focus_keyword: fk,
-  });
+export function demoPages(): WpPage[] {
+  const body = (title: string, extract: string, i: number) => {
+    const long = 'We serve Vapi, Valsad and nearby areas with trained technicians, genuine spare parts and clear written quotes before any work starts. ';
+    const paras = Array.from({ length: i % 3 === 0 ? 2 : 6 }, () => `<p>${long}</p>`).join('');
+    const imgs = i % 2 ? '<img src="https://demo.wp.local/uploads/garage.jpg"><img src="https://demo.wp.local/uploads/team.jpg" alt="">' : '<img src="https://demo.wp.local/uploads/van.jpg" alt="Service van">';
+    const h = i === 2 ? `<h1>${title}</h1><h4>Why us</h4>` : i % 2 ? '<h2>What we do</h2><h4>Brands we cover</h4>' : '<h2>What we do</h2>';
+    const link = i % 3 === 1 ? '' : '<p>See our <a href="https://demo.wp.local/amc-plans/">AMC plans</a>.</p>';
+    return `<!-- wp:paragraph --><p>${extract}</p><!-- /wp:paragraph -->${h}${paras}${imgs}${link}`;
+  };
+  const P = (id: number, wp_type: 'page' | 'post', title: string, slug: string, extract: string, mt: string | null, md: string | null, fk: string | null, builder = false): WpPage => {
+    const html = builder
+      ? `<div data-elementor-type="wp-page" class="elementor elementor-${id}"><div class="elementor-widget-container"><h2>${title}</h2><p>${extract}</p><img src="https://demo.wp.local/uploads/hero.jpg"></div></div>`
+      : body(title, extract, id % 7);
+    return {
+      id, wp_type, title, link: `https://demo.wp.local/${slug}/`, slug,
+      excerpt: extract, content: stripHtml(html), html, raw: html,
+      modified: '2026-11-20T10:00:00', meta_title: mt, meta_description: md, focus_keyword: fk,
+    };
+  };
   return [
-    P(101, 'page', 'Home', 'home', 'WeExalate client — silent genset sales, service and repair.', null, null, null),
+    P(101, 'page', 'Home', 'home', 'WeExalate client: silent genset sales, service and repair.', null, null, null, true),
     P(102, 'page', 'About Us', 'about', 'Family-run since 1998. Authorised dealers and trained technicians.', 'About Us | WeExalate client', null, null),
-    P(103, 'page', 'Services', 'services', 'Sales, installation, amc and repair for all major brands.', null, null, null),
-    P(104, 'page', 'Silent Genset Service', 'silent-genset-service', 'Periodic service, load testing and AMC for silent DG sets.', 'Silent Genset Service', 'We do silent genset service. Call us.', null),
-    P(105, 'page', 'Generator Repair', 'generator-repair', 'On-site diagnosis and repair for diesel generators.', 'Generator Repair in Vapi', 'Fast generator repair in Vapi and Valsad with genuine spare parts.', 'generator repair vapi'),
-    P(106, 'page', 'Services', 'services-2', 'Duplicate services page — should be merged or redirected.', null, null, null),
+    P(103, 'page', 'Services', 'services', 'Sales, installation, AMC and repair for all major brands.', null, null, null),
+    P(104, 'page', 'Silent Genset Service', 'silent-genset-service', 'Periodic service, load testing and AMC for silent DG sets.', 'Silent Genset Service', 'We do silent genset service. Call us.', 'silent genset service'),
+    P(105, 'page', 'Generator Repair', 'generator-repair', 'On-site diagnosis and repair for diesel generators.', 'Generator Repair in Vapi', 'Fast generator repair in Vapi and Valsad with genuine spare parts, same-day visits and a written quote before any work starts.', 'generator repair vapi'),
+    P(106, 'page', 'Services', 'services-2', 'Duplicate services page, should be merged or redirected.', null, null, null),
     P(107, 'page', 'DG Set Sales', 'dg-set-sales', 'New DG sets from 5 kVA to 250 kVA with installation.', null, null, null),
     P(108, 'page', 'AMC Plans', 'amc-plans', 'Annual maintenance contracts for housing societies and factories.', null, null, null),
     P(109, 'post', 'How often should a genset be serviced?', 'genset-service-frequency', 'A short guide to service intervals for DG sets.', null, null, null),
-    P(110, 'post', 'Choosing the right kVA rating', 'choosing-kva-rating', 'How to size a generator for your load.', 'Choosing the right kVA rating for your generator', 'Buying guide for kVA ratings with a simple load table.', 'kva rating generator'),
+    P(110, 'post', 'Choosing the right kVA rating', 'choosing-kva-rating', 'How to size a generator for your load.', 'Choosing the right kVA rating for your generator', 'Buying guide for kVA ratings with a simple load table, so you can size a generator for your home, shop or factory without guessing.', 'kva rating generator'),
   ];
 }

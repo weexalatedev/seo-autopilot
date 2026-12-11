@@ -25,16 +25,45 @@ export interface ClientSettings {
   goal_monthly_clicks: number | null;
   goal_monthly_sessions: number | null;
   goal_monthly_key_events: number | null;
+  /** On-page edits: headings, alt text, opening paragraph, internal links, page title. */
+  onpage_mode: Mode;
+  /** Days new posts are drafted (Mon and Wed at 09:00 IST, Fri at 17:00 IST). */
+  post_days: PostDay[];
+  /** Posts drafted on each posting day, 1 to 3. */
+  posts_per_run: number;
+  /** When true, client owners can see but not edit their brand voice in the portal. */
+  client_voice_locked: boolean;
   updated_at: string | null;
 }
+
+export type PostDay = 'mon' | 'wed' | 'fri';
+export const POST_DAYS: PostDay[] = ['mon', 'wed', 'fri'];
 
 export const DEFAULT_SETTINGS: ClientSettings = {
   meta_mode: 'approve', content_mode: 'approve', protected_post_ids: [], client_can_approve: false,
   seo_plugin: 'auto', seo_plugin_detected: null,
   run_full: true, run_content: true, run_report: true, roundup_emails: [],
   alert_drop_pct: 30, stale_approval_days: 3,
-  goal_monthly_clicks: null, goal_monthly_sessions: null, goal_monthly_key_events: null, updated_at: null,
+  goal_monthly_clicks: null, goal_monthly_sessions: null, goal_monthly_key_events: null,
+  onpage_mode: 'approve', post_days: ['wed'], posts_per_run: 1, client_voice_locked: false, updated_at: null,
 };
+
+function parseDays(s: unknown): PostDay[] {
+  const v = String(s ?? '').split(',').map((d) => d.trim().toLowerCase()).filter((d): d is PostDay => POST_DAYS.includes(d as PostDay));
+  return POST_DAYS.filter((d) => v.includes(d));
+}
+
+async function getPrefs(env: Env, clientId: string): Promise<Pick<ClientSettings, 'onpage_mode' | 'post_days' | 'posts_per_run' | 'client_voice_locked'>> {
+  const p = await one<any>(env.DB, 'SELECT * FROM client_prefs WHERE client_id = ?1', clientId);
+  if (!p) return { onpage_mode: 'approve', post_days: ['wed'], posts_per_run: 1, client_voice_locked: false };
+  const n = Number(p.posts_per_run);
+  return {
+    onpage_mode: MODES.includes(p.onpage_mode) ? p.onpage_mode : 'approve',
+    post_days: parseDays(p.post_days),
+    posts_per_run: Number.isInteger(n) && n >= 1 && n <= 3 ? n : 1,
+    client_voice_locked: p.client_voice_locked === 1,
+  };
+}
 
 function parseIds(s: unknown): number[] {
   try {
@@ -45,8 +74,10 @@ function parseIds(s: unknown): number[] {
 
 export async function getSettings(env: Env, clientId: string): Promise<ClientSettings> {
   const r = await one<any>(env.DB, 'SELECT * FROM client_settings WHERE client_id = ?1', clientId);
-  if (!r) return { ...DEFAULT_SETTINGS, protected_post_ids: [], roundup_emails: [] };
+  const prefs = await getPrefs(env, clientId);
+  if (!r) return { ...DEFAULT_SETTINGS, protected_post_ids: [], roundup_emails: [], ...prefs };
   return {
+    ...prefs,
     meta_mode: MODES.includes(r.meta_mode) ? r.meta_mode : 'approve',
     content_mode: MODES.includes(r.content_mode) ? r.content_mode : 'approve',
     protected_post_ids: parseIds(r.protected_post_ids),
@@ -78,7 +109,12 @@ export function validateSettings(b: Record<string, unknown>): { error: string } 
     v[k] = b[k] as Mode;
     return null;
   };
-  const e1 = mode('meta_mode') ?? mode('content_mode');
+  const e1 = mode('meta_mode') ?? mode('content_mode') ?? (() => {
+    if (b.onpage_mode === undefined) return null;
+    if (!MODES.includes(b.onpage_mode as Mode)) return 'onpage_mode must be off, approve or auto';
+    v.onpage_mode = b.onpage_mode as Mode;
+    return null;
+  })();
   if (e1) return { error: e1 };
   if (b.protected_post_ids !== undefined) {
     if (!Array.isArray(b.protected_post_ids) || b.protected_post_ids.some((n) => !Number.isInteger(n) || (n as number) <= 0)) {
@@ -90,7 +126,19 @@ export function validateSettings(b: Record<string, unknown>): { error: string } 
     if (!SEO_PLUGINS.includes(b.seo_plugin as SeoPlugin)) return { error: 'seo_plugin must be auto, rank_math or aioseo' };
     v.seo_plugin = b.seo_plugin as SeoPlugin | 'auto';
   }
-  for (const k of ['client_can_approve', 'run_full', 'run_content', 'run_report'] as const) {
+  if (b.post_days !== undefined) {
+    const list = Array.isArray(b.post_days) ? b.post_days : String(b.post_days).split(',');
+    const clean = list.map((d) => String(d).trim().toLowerCase()).filter(Boolean);
+    const bad = clean.find((d) => !POST_DAYS.includes(d as PostDay));
+    if (bad) return { error: `post_days can only hold mon, wed and fri (got ${bad})` };
+    v.post_days = POST_DAYS.filter((d) => clean.includes(d));
+  }
+  if (b.posts_per_run !== undefined) {
+    const n = Number(b.posts_per_run);
+    if (!Number.isInteger(n) || n < 1 || n > 3) return { error: 'posts_per_run must be 1, 2 or 3' };
+    v.posts_per_run = n;
+  }
+  for (const k of ['client_can_approve', 'run_full', 'run_content', 'run_report', 'client_voice_locked'] as const) {
     if (b[k] === undefined) continue;
     if (typeof b[k] !== 'boolean') return { error: `${k} must be true or false` };
     v[k] = b[k] as boolean;
@@ -138,6 +186,14 @@ export async function saveSettings(env: Env, clientId: string, patch: Partial<Cl
     n.seo_plugin, n.seo_plugin_detected, n.run_full ? 1 : 0, n.run_content ? 1 : 0, n.run_report ? 1 : 0,
     n.roundup_emails.join(','), n.alert_drop_pct, n.stale_approval_days,
     n.goal_monthly_clicks, n.goal_monthly_sessions, n.goal_monthly_key_events, nowIso()
+  );
+  await exec(
+    env.DB,
+    `INSERT INTO client_prefs (client_id, onpage_mode, post_days, posts_per_run, client_voice_locked, updated_at)
+     VALUES (?1,?2,?3,?4,?5,?6)
+     ON CONFLICT(client_id) DO UPDATE SET onpage_mode=excluded.onpage_mode, post_days=excluded.post_days,
+        posts_per_run=excluded.posts_per_run, client_voice_locked=excluded.client_voice_locked, updated_at=excluded.updated_at`,
+    clientId, n.onpage_mode, n.post_days.join(','), n.posts_per_run, n.client_voice_locked ? 1 : 0, nowIso()
   );
   return getSettings(env, clientId);
 }

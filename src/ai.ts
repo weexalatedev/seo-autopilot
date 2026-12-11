@@ -10,10 +10,10 @@ import { insert, nowIso } from './db';
 import { istDate } from './ids';
 import { usdCentsToPaise, MODEL_PRICES_USD_CENTS_PER_MTOK } from './money';
 import { extractJson } from './validate';
-import { mockMeta, mockReport, mockStrategy, mockOutline, mockContentFill } from './ai-mock';
+import { mockMeta, mockReport, mockStrategy, mockOutline, mockContentFill, mockOnPage, mockSkill } from './ai-mock';
 import type { Env } from './types';
 
-export type AiTask = 'meta' | 'strategy' | 'outline' | 'content_fill' | 'report';
+export type AiTask = 'meta' | 'strategy' | 'outline' | 'content_fill' | 'report' | 'onpage' | 'skill' | 'router';
 
 const TASK_MODEL: Record<AiTask, string> = {
   meta: 'claude-haiku-5-5',
@@ -21,6 +21,9 @@ const TASK_MODEL: Record<AiTask, string> = {
   outline: 'claude-sonnet-5-5',
   content_fill: 'claude-haiku-5-5',
   report: 'claude-haiku-5-5',
+  onpage: 'claude-haiku-5-5',
+  skill: 'claude-haiku-5-5',
+  router: 'claude-haiku-5-5',
 };
 
 /** Rough upper-bound cost per call, for the cap pre-check (paise). */
@@ -98,6 +101,9 @@ function mockCall(task: AiTask, data: unknown): Record<string, unknown> {
     case 'outline': return mockOutline(d);
     case 'content_fill': return mockContentFill(d);
     case 'report': return mockReport(d);
+    case 'onpage': return mockOnPage(d);
+    case 'skill': return mockSkill(d);
+    case 'router': return { skill: null };
   }
 }
 
