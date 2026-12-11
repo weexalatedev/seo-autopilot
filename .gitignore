@@ -1,0 +1,10 @@
+node_modules/
+.cloudflare/
+.wrangler/
+dist/
+*.log
+.dev.vars
+src/ui-assets.ts
+src/schema.ts
+.secrets.production.local
+.secrets.deploy.json

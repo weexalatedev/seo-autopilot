@@ -1,0 +1,151 @@
+// AI provider layer (blueprint §03):
+//  - Haiku does the volume, Sonnet does the thinking
+//  - Fallback order: Anthropic → (retry once) → Cline DeepSeek → fail + alert
+//  - Every call: cap pre-check, strict-JSON validation, spend row in D1
+//  - No keys configured (or AI_MOCK=1) → deterministic mock provider
+
+import { checkCaps, CapExceededError, KillSwitchError } from './caps';
+import { insert, nowIso } from './db';
+import { istDate } from './ids';
+import { usdCentsToPaise, MODEL_PRICES_USD_CENTS_PER_MTOK } from './money';
+import { extractJson } from './validate';
+import { mockMeta, mockReport, mockStrategy, mockOutline, mockContentFill } from './ai-mock';
+import type { Env } from './types';
+
+export type AiTask = 'meta' | 'strategy' | 'outline' | 'content_fill' | 'report';
+
+const TASK_MODEL: Record<AiTask, string> = {
+  meta: 'claude-3-5-haiku-latest',
+  strategy: 'claude-sonnet-4-5',
+  outline: 'claude-sonnet-4-5',
+  content_fill: 'claude-3-5-haiku-latest',
+  report: 'claude-3-5-haiku-latest',
+};
+
+/** Rough upper-bound cost per call, for the cap pre-check (paise). */
+const ESTIMATE_PAISE: Record<string, number> = {
+  'claude-3-5-haiku-latest': 200,
+  'claude-sonnet-4-5': 1500,
+  'deepseek-v3.2': 60,
+  mock: 0,
+};
+
+export interface AiCallResult {
+  json: Record<string, unknown>;
+  provider: 'anthropic' | 'cline' | 'mock';
+  model: string;
+  tokensIn: number;
+  tokensOut: number;
+  costPaise: number;
+}
+
+export class AiError extends Error {}
+
+const JSON_RULES = '\n\nReturn STRICT JSON only. No markdown, no prose, no code fences.';
+
+async function callAnthropic(env: Env, model: string, system: string, user: string, maxTokens: number): Promise<{ text: string; tokensIn: number; tokensOut: number }> {
+  const res = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: { 'x-api-key': env.ANTHROPIC_API_KEY ?? '', 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+    body: JSON.stringify({ model, max_tokens: maxTokens, temperature: 0.2, system, messages: [{ role: 'user', content: user }] }),
+  });
+  if (!res.ok) throw new AiError(`anthropic ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  const body = await res.json<any>();
+  const text = (body.content ?? []).map((c: any) => c.text ?? '').join('');
+  if (!text) throw new AiError('anthropic returned empty content');
+  return { text, tokensIn: body.usage?.input_tokens ?? 0, tokensOut: body.usage?.output_tokens ?? 0 };
+}
+
+async function callCline(env: Env, model: string, system: string, user: string, maxTokens: number): Promise<{ text: string; tokensIn: number; tokensOut: number }> {
+  const base = env.CLINE_BASE_URL?.trim() || 'https://api.cline.bot/v1';
+  const res = await fetch(`${base.replace(/\/$/, '')}/chat/completions`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${env.CLINE_API_KEY ?? ''}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model,
+      max_tokens: maxTokens,
+      temperature: 0.2,
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+      ],
+    }),
+  });
+  if (!res.ok) throw new AiError(`cline ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  const body = await res.json<any>();
+  const text = body.choices?.[0]?.message?.content ?? '';
+  if (!text) throw new AiError('cline returned empty content');
+  return { text, tokensIn: body.usage?.prompt_tokens ?? 0, tokensOut: body.usage?.completion_tokens ?? 0 };
+}
+
+function mockCall(task: AiTask, data: unknown): Record<string, unknown> {
+  const d = (data ?? {}) as any;
+  switch (task) {
+    case 'meta': return mockMeta(d);
+    case 'strategy': return mockStrategy(d);
+    case 'outline': return mockOutline(d);
+    case 'content_fill': return mockContentFill(d);
+    case 'report': return mockReport(d);
+  }
+}
+
+/** One governed AI call. Throws KillSwitchError / CapExceededError before spending. */
+export async function runAi(
+  env: Env,
+  clientId: string,
+  runId: string | null,
+  task: AiTask,
+  opts: { system: string; user: string; data?: unknown; maxTokens?: number }
+): Promise<AiCallResult> {
+  const model = TASK_MODEL[task];
+  const maxTokens = opts.maxTokens ?? 1500;
+  const capRow = await env.DB
+    .prepare('SELECT kill_switch, ai_cap_monthly, ai_cap_daily FROM clients WHERE id = ?1')
+    .bind(clientId).first<{ kill_switch: number; ai_cap_monthly: number; ai_cap_daily: number }>();
+  if (!capRow) throw new AiError(`client ${clientId} not found`);
+  const cap = await checkCaps(env.DB, capRow, clientId, ESTIMATE_PAISE[model] ?? 500);
+  if (!cap.ok) {
+    if (cap.reason === 'kill_switch') throw new KillSwitchError();
+    throw new CapExceededError(cap.reason as 'daily' | 'monthly', cap.spentPaise, cap.capPaise);
+  }
+
+  const useMock = env.AI_MOCK === '1' || (!env.ANTHROPIC_API_KEY && !env.CLINE_API_KEY);
+  const usdInr = Number(env.USD_INR ?? 88);
+  const clineModel = env.CLINE_MODEL || 'deepseek-v3.2';
+
+  let attempt = 0;
+  let lastErr: unknown = null;
+  while (attempt < 2) {
+    try {
+      let out: { text: string; tokensIn: number; tokensOut: number };
+      let provider: AiCallResult['provider'];
+      let billedModel: string;
+      if (useMock) {
+        provider = 'mock'; billedModel = 'mock';
+        out = { text: JSON.stringify(mockCall(task, opts.data)), tokensIn: 0, tokensOut: 0 };
+      } else if (env.ANTHROPIC_API_KEY) {
+        provider = 'anthropic'; billedModel = model;
+        const prompt = attempt === 0 ? opts.user : opts.user + JSON_RULES + '\nYour previous reply was not valid JSON. Return ONLY the JSON object.';
+        out = await callAnthropic(env, model, opts.system, prompt, maxTokens);
+      } else {
+        provider = 'cline'; billedModel = clineModel;
+        out = await callCline(env, clineModel, opts.system, opts.user + JSON_RULES, maxTokens);
+      }
+      const json = extractJson(out.text);
+      const p = MODEL_PRICES_USD_CENTS_PER_MTOK[billedModel] ?? MODEL_PRICES_USD_CENTS_PER_MTOK['deepseek-v3.2'];
+      const costUsdCents = provider === 'mock' ? 0
+        : Math.round((out.tokensIn * p.in + out.tokensOut * p.out) / 1_000_000);
+      const costPaise = usdCentsToPaise(costUsdCents, usdInr);
+      await insert(env.DB, 'ai_spend', {
+        id: crypto.randomUUID(), client_id: clientId, run_id: runId, date: istDate(),
+        provider, model: billedModel, task,
+        tokens_in: out.tokensIn, tokens_out: out.tokensOut, cost_paise: costPaise, created_at: nowIso(),
+      });
+      return { json, provider, model: billedModel, tokensIn: out.tokensIn, tokensOut: out.tokensOut, costPaise };
+    } catch (err) {
+      lastErr = err;
+      attempt++;
+    }
+  }
+  throw new AiError(`all providers failed for task ${task}: ${String(lastErr).slice(0, 400)}`);
+}

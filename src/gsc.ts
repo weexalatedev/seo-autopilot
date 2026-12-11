@@ -1,0 +1,115 @@
+// Google Search Console via a service account (share access, never passwords).
+// Env.GSC_SERVICE_ACCOUNT_JSON holds the full service-account key JSON.
+// Unconfigured → callers degrade gracefully (baseline stays "pending").
+
+import type { Env } from './types';
+
+interface GscConfig { clientEmail: string; privateKeyPem: string }
+
+function parseConfig(env: Env): GscConfig | null {
+  if (!env.GSC_SERVICE_ACCOUNT_JSON) return null;
+  try {
+    const j = JSON.parse(env.GSC_SERVICE_ACCOUNT_JSON);
+    if (!j.client_email || !j.private_key) return null;
+    return { clientEmail: j.client_email, privateKeyPem: j.private_key };
+  } catch {
+    return null;
+  }
+}
+
+function pemToDer(pem: string): Uint8Array {
+  const b64 = pem.replace(/-----BEGIN[^-]+-----/g, '').replace(/-----END[^-]+-----/g, '').replace(/\s+/g, '');
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function b64url(bytes: ArrayBuffer | Uint8Array): string {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let s = '';
+  for (const x of b) s += String.fromCharCode(x);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export function b64urlEncodeString(s: string): string {
+  return b64url(new TextEncoder().encode(s));
+}
+
+async function accessToken(env: Env): Promise<string | null> {
+  const cfg = parseConfig(env);
+  if (!cfg) return null;
+  const now = Math.floor(Date.now() / 1000);
+  const header = b64urlEncodeString(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  const claims = b64urlEncodeString(JSON.stringify({
+    iss: cfg.clientEmail,
+    scope: 'https://www.googleapis.com/auth/webmasters.readonly',
+    aud: 'https://oauth2.googleapis.com/token',
+    exp: now + 3600,
+    iat: now,
+  }));
+  const key = await crypto.subtle.importKey(
+    'pkcs8',
+    pemToDer(cfg.privateKeyPem),
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(`${header}.${claims}`));
+  const assertion = `${header}.${claims}.${b64url(sig)}`;
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion,
+    }),
+  });
+  if (!res.ok) throw new Error(`GSC token exchange failed: ${res.status}`);
+  const body = await res.json<any>();
+  return body.access_token ?? null;
+}
+
+export interface GscTotals { clicks: number; impressions: number; ctr: number; avg_position: number }
+
+/** Top queries for a property (used by the Strategist); null when GSC is unconfigured. */
+export async function fetchGscTopQueries(env: Env, propertyId: string, limit = 25): Promise<{ query: string; clicks: number; impressions: number; position: number }[] | null> {
+  const token = await accessToken(env);
+  if (!token) return null;
+  const end = new Date().toISOString().slice(0, 10);
+  const start = new Date(new Date(end).getTime() - 27 * 86400_000).toISOString().slice(0, 10);
+  const url = `https://searchconsole.googleapis.com/webmasters/v3/sites/${encodeURIComponent(propertyId)}/searchAnalytics/query`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ startDate: start, endDate: end, dimensions: ['query'], rowLimit: limit }),
+  });
+  if (!res.ok) throw new Error(`GSC query failed: ${res.status}`);
+  const body = await res.json<any>();
+  return (body.rows ?? []).map((r: any) => ({ query: r.keys?.[0] ?? '', clicks: Math.round(r.clicks ?? 0), impressions: Math.round(r.impressions ?? 0), position: r.position ?? 0 }));
+}
+
+/** 28-day totals for a property; null when GSC is not configured for this deployment. */
+export async function fetchGsc28(env: Env, propertyId: string, endDateIso?: string): Promise<GscTotals | null> {
+  const token = await accessToken(env);
+  if (!token) return null;
+  const end = endDateIso ?? new Date().toISOString().slice(0, 10);
+  const start = new Date(new Date(end).getTime() - 27 * 86400_000).toISOString().slice(0, 10);
+  const url = `https://searchconsole.googleapis.com/webmasters/v3/sites/${encodeURIComponent(propertyId)}/searchAnalytics/query`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ startDate: start, endDate: end, dimensions: ['date'], rowLimit: 250 }),
+  });
+  if (!res.ok) throw new Error(`GSC query failed: ${res.status} ${(await res.text()).slice(0, 200)}`);
+  const body = await res.json<any>();
+  const rows: any[] = body.rows ?? [];
+  const clicks = rows.reduce((a, r) => a + (r.clicks ?? 0), 0);
+  const impressions = rows.reduce((a, r) => a + (r.impressions ?? 0), 0);
+  return {
+    clicks: Math.round(clicks),
+    impressions: Math.round(impressions),
+    ctr: impressions ? clicks / impressions : 0,
+    avg_position: rows.length ? rows.reduce((a, r) => a + (r.position ?? 0), 0) / rows.length : 0,
+  };
+}
