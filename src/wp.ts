@@ -136,6 +136,15 @@ export async function publishPost(env: Env, site: WpSite, postId: number): Promi
   return body.status === 'publish';
 }
 
+/** Move a post between draft and published (used to undo an auto-published post). */
+export async function setPostStatus(env: Env, site: WpSite, postId: number, status: 'draft' | 'publish'): Promise<boolean> {
+  if (isDemo(env, site.url)) return true;
+  const res = await wpFetch(site, `/wp-json/wp/v2/posts/${postId}`, { method: 'POST', body: JSON.stringify({ status }) });
+  if (!res.ok) throw new Error(`WP status change failed: ${res.status}`);
+  const body = await res.json<any>();
+  return body.status === status;
+}
+
 /** Connectivity probe used during onboarding (checks the scoped user actually works). */
 export async function probeSite(env: Env, site: WpSite): Promise<{ ok: boolean; detail: string }> {
   if (isDemo(env, site.url)) return { ok: true, detail: 'demo mode (fixtures)' };

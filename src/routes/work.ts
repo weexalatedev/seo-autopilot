@@ -7,16 +7,11 @@ import { ensureSchema } from '../schema';
 import { exec, insert, many, nowIso, one } from '../db';
 import { newId } from '../ids';
 import { startRun } from '../pipeline';
-import { withSiteLock } from '../do';
-import { applyMeta, publishPost } from '../wp';
-import { requireAdmin } from './mw';
+import { publishApproval, rejectApproval, revertApproval } from '../publish';
+import { type AppEnv, actorLabel } from '../auth';
 
-export const workRoutes = new Hono<{ Bindings: Env }>();
+export const workRoutes = new Hono<AppEnv>();
 
-workRoutes.use('/api/*', async (c, next) => {
-  if (c.req.path.startsWith('/api/webhooks/')) return next(); // signature-verified instead
-  return requireAdmin(c, next);
-});
 
 workRoutes.post('/api/clients/:id/runs', async (c) => {
   await ensureSchema(c.env.DB);
@@ -67,84 +62,21 @@ workRoutes.get('/api/clients/:id/approvals', async (c) => {
 
 /** Approve (optionally with edits) → publish to WP under the site lock → verify. */
 workRoutes.post('/api/approvals/:id/approve', async (c) => {
-  await ensureSchema(c.env.DB);
-  const id = c.req.param('id');
-  const apr = await one<any>(c.env.DB, 'SELECT * FROM approvals WHERE id = ?1', id);
-  if (!apr) return c.json({ error: 'not found' }, 404);
-  if (apr.status !== 'pending') return c.json({ error: `approval is ${apr.status}, not pending` }, 409);
-  const b = await c.req.json<{ edits?: Record<string, unknown>; approved_by?: string }>().catch(() => ({}) as any);
-
-  const after = JSON.parse(apr.after_json);
-  if (b.edits && typeof b.edits === 'object') Object.assign(after, b.edits);
-
-  const site = await one<any>(c.env.DB, 'SELECT * FROM sites WHERE id = ?1', apr.site_id);
-  if (!site) return c.json({ error: 'site missing' }, 500);
-  if (!c.env.ENCRYPTION_KEY) return c.json({ error: 'ENCRYPTION_KEY is not configured' }, 503);
-  const { decryptSecret } = await import('../crypto');
-  const wp = { url: site.wp_url, username: site.wp_username, appPassword: await decryptSecret(site.wp_app_password_enc, c.env.ENCRYPTION_KEY) };
-
-  try {
-    await withSiteLock(c.env, apr.site_id, `approve:${apr.id}`, async () => {
-      if (apr.kind === 'meta') {
-        const audit = await many<{ content: string }>(
-          c.env.DB,
-          apr.run_id
-            ? "SELECT content FROM artifacts WHERE run_id = ?1 AND type = 'audit' ORDER BY created_at DESC LIMIT 1"
-            : "SELECT content FROM artifacts WHERE client_id = ?1 AND type = 'audit' ORDER BY created_at DESC LIMIT 1",
-          ...(apr.run_id ? [apr.run_id] : [apr.client_id])
-        );
-        const pages = audit.length ? (JSON.parse(audit[0].content).pages ?? []) : [];
-        const wpType = (pages.find((p: any) => p.id === apr.post_id)?.wp_type as 'page' | 'post') ?? 'page';
-        const result = await applyMeta(c.env, wp, apr.post_id, wpType, {
-          title: String(after.title ?? ''),
-          description: String(after.description ?? ''),
-          focus_keyword: after.focus_keyword ? String(after.focus_keyword) : undefined,
-        });
-        if (!result.verified) throw new Error('WP verification failed after meta write — check the site manually before retrying');
-      } else {
-        if (!apr.post_id) throw new Error('draft post id missing');
-        await publishPost(c.env, wp, apr.post_id);
-      }
-    });
-
-    await exec(
-      c.env.DB,
-      `UPDATE approvals SET status = 'published', after_json = ?2, edits_json = ?3, approved_by = ?4, approved_at = ?5, published_at = ?5 WHERE id = ?1`,
-      id, JSON.stringify(after), b.edits ? JSON.stringify(b.edits) : null, b.approved_by ?? 'agency admin', nowIso()
-    );
-    const before = apr.before_json ? JSON.parse(apr.before_json) : null;
-    await insert(c.env.DB, 'agent_logs', {
-      id: newId('log'), client_id: apr.client_id, run_id: apr.run_id, agent: 'you',
-      action: `Approved ${apr.kind} change for "${apr.post_title}"`,
-      before_val: before ? (before.title ?? '(new draft)') : '(new draft)',
-      after_val: String(after.title ?? 'published'),
-      cost_paise: 0, status: 'approved', created_at: nowIso(),
-    });
-    return c.json({ ok: true, status: 'published' });
-  } catch (err) {
-    await exec(c.env.DB, `UPDATE approvals SET status = 'failed', reject_reason = ?2 WHERE id = ?1`, id, String(err).slice(0, 300));
-    await insert(c.env.DB, 'agent_logs', {
-      id: newId('log'), client_id: apr.client_id, run_id: apr.run_id, agent: 'you',
-      action: `Approval publish failed for "${apr.post_title}"`,
-      before_val: null, after_val: String(err).slice(0, 300), cost_paise: 0, status: 'failed', created_at: nowIso(),
-    });
-    return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
-  }
+  const b = await c.req.json<{ edits?: Record<string, unknown> }>().catch(() => ({}) as { edits?: Record<string, unknown> });
+  const r = await publishApproval(c.env, c.req.param('id'), { edits: b.edits, by: actorLabel(c.get('actor')) });
+  return r.ok ? c.json({ ok: true, status: r.status }) : c.json({ error: r.error }, r.status as 404);
 });
 
 workRoutes.post('/api/approvals/:id/reject', async (c) => {
-  const id = c.req.param('id');
-  const apr = await one<any>(c.env.DB, 'SELECT * FROM approvals WHERE id = ?1', id);
-  if (!apr) return c.json({ error: 'not found' }, 404);
-  if (apr.status !== 'pending') return c.json({ error: `approval is ${apr.status}, not pending` }, 409);
-  const b = await c.req.json<{ reason?: string }>().catch(() => ({ reason: '' }) as any);
-  await exec(c.env.DB, `UPDATE approvals SET status = 'rejected', reject_reason = ?2, approved_at = ?3 WHERE id = ?1`, id, b.reason ?? 'rejected by agency', nowIso());
-  await insert(c.env.DB, 'agent_logs', {
-    id: newId('log'), client_id: apr.client_id, run_id: apr.run_id, agent: 'you',
-    action: `Rejected ${apr.kind} draft for "${apr.post_title}"`,
-    before_val: null, after_val: b.reason ?? 'rejected', cost_paise: 0, status: 'rejected', created_at: nowIso(),
-  });
-  return c.json({ ok: true });
+  const b = await c.req.json<{ reason?: string }>().catch(() => ({}) as { reason?: string });
+  const r = await rejectApproval(c.env, c.req.param('id'), { reason: b.reason, by: actorLabel(c.get('actor')) });
+  return r.ok ? c.json({ ok: true }) : c.json({ error: r.error }, r.status as 404);
+});
+
+/** Undo a published change (restores the old title/description, or un-publishes a post). */
+workRoutes.post('/api/approvals/:id/revert', async (c) => {
+  const r = await revertApproval(c.env, c.req.param('id'), { by: actorLabel(c.get('actor')) });
+  return r.ok ? c.json({ ok: true, status: r.status }) : c.json({ error: r.error }, r.status as 404);
 });
 
 workRoutes.get('/api/clients/:id/logs', async (c) => {

@@ -6,22 +6,14 @@ import type { Env } from '../types';
 import { ensureSchema } from '../schema';
 import { exec, insert, many, nowIso, one } from '../db';
 import { newId, istMonth } from '../ids';
-import { encryptSecret, safeEqual } from '../crypto';
+import { encryptSecret } from '../crypto';
+import type { AppEnv } from '../auth';
 import { probeSite } from '../wp';
 import { bootstrap } from '../seed';
 import { monthlySpendPaise } from '../caps';
-import { requireAdmin } from './mw';
 
-export const adminRoutes = new Hono<{ Bindings: Env }>();
+export const adminRoutes = new Hono<AppEnv>();
 
-adminRoutes.use('/api/*', async (c, next) => {
-  if (c.req.path.startsWith('/api/webhooks/')) return next(); // Razorpay: signature-verified, no bearer
-  const expected = c.env.ADMIN_TOKEN;
-  if (!expected) return c.json({ error: 'ADMIN_TOKEN is not configured (set it as a secret/var)' }, 503);
-  const got = (c.req.header('authorization') ?? '').replace(/^Bearer\s+/i, '');
-  if (!got || !safeEqual(got, expected)) return c.json({ error: 'unauthorized' }, 401);
-  await next();
-});
 
 
 adminRoutes.post('/api/admin/bootstrap', async (c) => {

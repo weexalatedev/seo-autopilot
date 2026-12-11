@@ -6,6 +6,10 @@ import { Hono } from 'hono';
 import type { Env, JobMessage } from './types';
 import { adminRoutes } from './routes/admin';
 import { workRoutes } from './routes/work';
+import { authRoutes } from './routes/auth';
+import { userRoutes } from './routes/users';
+import { authGate } from './routes/mw';
+import type { AppEnv } from './auth';
 import { queueBatch } from './queue';
 import { cronScheduled } from './cron';
 import { ensureSchema } from './schema';
@@ -13,14 +17,19 @@ import { UI } from './ui-assets';
 
 export { SiteLock } from './do';
 
-const app = new Hono<{ Bindings: Env }>();
+export const app = new Hono<AppEnv>();
+
+// Every /api/* request passes the auth gate (public: health, login, webhooks).
+app.use('/api/*', authGate);
 
 app.get('/api/health', async (c) => {
   await ensureSchema(c.env.DB);
   return c.json({ ok: true, app: 'weexalate-seo-pilot', time: new Date().toISOString() });
 });
 
-app.route('/', adminRoutes); // /api/* with bearer auth (skips webhooks)
+app.route('/', authRoutes);  // login, logout, me, password
+app.route('/', userRoutes);  // team + client logins (agency admin)
+app.route('/', adminRoutes); // clients, sites, voice, snapshots
 app.route('/', workRoutes);  // runs/approvals/log + Razorpay webhook
 
 // Admin UI (generated into src/ui-assets.ts from ./public)

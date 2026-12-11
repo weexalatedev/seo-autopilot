@@ -19,6 +19,9 @@ export interface Env {
   RAZORPAY_WEBHOOK_SECRET?: string;
   GSC_SERVICE_ACCOUNT_JSON?: string; // full service-account key JSON (share access, not passwords)
   APP_BASE_URL?: string;
+  BILLING_REQUIRED?: string; // "1" → runs need an active Razorpay subscription. Default off (free).
+  RESEND_API_KEY?: string; // optional: emails the weekly roundup. Without it, roundups stay in the app.
+  ROUNDUP_FROM_EMAIL?: string; // sender for roundup emails, e.g. "SEO Pilot <reports@yourdomain.com>"
 }
 
 
@@ -37,7 +40,7 @@ export type RunType = 'full' | 'content' | 'report';
 export type AgentName = 'auditor' | 'strategist' | 'meta' | 'content' | 'reporter' | 'publisher';
 export type RunStatus = 'queued' | 'running' | 'paused' | 'done' | 'failed';
 export type ApprovalKind = 'meta' | 'content';
-export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'published' | 'failed';
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'published' | 'failed' | 'reverted';
 
 /** A single message on the agent queue. Every agent step is its own message —
  * never one long request (Workers CPU limits would kill it). */
