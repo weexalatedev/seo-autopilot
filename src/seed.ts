@@ -25,9 +25,15 @@ export function demoVoiceCard(): VoiceCardContent {
   };
 }
 
-/** Create schema (idempotent) and optionally seed the demo pilot client. */
-export async function bootstrap(env: Env, withDemo: boolean): Promise<{ seeded: boolean; clientId?: string }> {
+/** Demo data is only ever allowed when DEMO_MODE=1 (local dev and tests). Production never seeds it. */
+export function demoAllowed(env: Env): boolean {
+  return env.DEMO_MODE === '1';
+}
+
+/** Create schema (idempotent) and, only in demo mode and only when asked, seed the demo pilot client. */
+export async function bootstrap(env: Env, withDemo: boolean): Promise<{ seeded: boolean; clientId?: string; demo_disabled?: boolean }> {
   if (!withDemo) return { seeded: false };
+  if (!demoAllowed(env)) return { seeded: false, demo_disabled: true };
   const existing = await one<{ id: string }>(env.DB, 'SELECT id FROM clients WHERE slug = ?1', DEMO_SLUG);
   if (existing) return { seeded: false, clientId: existing.id };
   if (!env.ENCRYPTION_KEY) throw new Error('ENCRYPTION_KEY must be set before seeding (a dev key is fine for local)');

@@ -2,27 +2,24 @@
 // and the Razorpay webhook (signature-verified, never hand-edited billing state).
 
 import { Hono } from 'hono';
+import { billingRequired } from '../billing';
+import { reportPdfResponse } from '../reports';
 import type { Env, RunType } from '../types';
 import { ensureSchema } from '../schema';
 import { exec, insert, many, nowIso, one } from '../db';
 import { newId } from '../ids';
 import { startRun } from '../pipeline';
-import { withSiteLock } from '../do';
-import { applyMeta, publishPost } from '../wp';
-import { requireAdmin } from './mw';
+import { publishApproval, rejectApproval, revertApproval } from '../publish';
+import { type AppEnv, actorLabel } from '../auth';
 
-export const workRoutes = new Hono<{ Bindings: Env }>();
+export const workRoutes = new Hono<AppEnv>();
 
-workRoutes.use('/api/*', async (c, next) => {
-  if (c.req.path.startsWith('/api/webhooks/')) return next(); // signature-verified instead
-  return requireAdmin(c, next);
-});
 
 workRoutes.post('/api/clients/:id/runs', async (c) => {
   await ensureSchema(c.env.DB);
   const b = await c.req.json<{ type?: RunType }>().catch(() => ({ type: 'full' as RunType }));
   const type: RunType = (b.type as RunType) ?? 'full';
-  if (!['full', 'content', 'report'].includes(type)) return c.json({ error: 'type must be full | content | report' }, 400);
+  if (!['full', 'content', 'report', 'audit'].includes(type)) return c.json({ error: 'type must be full | content | report | audit' }, 400);
   try {
     const runId = await startRun(c.env, { clientId: c.req.param('id'), type, triggeredBy: 'manual' });
     return c.json({ ok: true, run_id: runId, type }, 202);
@@ -58,8 +55,10 @@ workRoutes.get('/api/clients/:id/approvals', async (c) => {
   const status = c.req.query('status') ?? 'pending';
   const rows = await many<any>(
     c.env.DB,
-    `SELECT id, kind, post_id, post_title, before_json, after_json, status, reject_reason, approved_by, approved_at, published_at, created_at
-       FROM approvals WHERE client_id = ?1 AND status = ?2 ORDER BY created_at DESC LIMIT 100`,
+    `SELECT a.id, a.kind, a.post_id, a.post_title, a.before_json, a.after_json, a.status, a.reject_reason, a.approved_by, a.approved_at,
+            a.published_at, a.created_at, s.wp_url
+       FROM approvals a LEFT JOIN sites s ON s.id = a.site_id
+      WHERE a.client_id = ?1 AND a.status = ?2 ORDER BY a.created_at DESC LIMIT 100`,
     c.req.param('id'), status
   );
   return c.json({ approvals: rows });
@@ -67,84 +66,21 @@ workRoutes.get('/api/clients/:id/approvals', async (c) => {
 
 /** Approve (optionally with edits) → publish to WP under the site lock → verify. */
 workRoutes.post('/api/approvals/:id/approve', async (c) => {
-  await ensureSchema(c.env.DB);
-  const id = c.req.param('id');
-  const apr = await one<any>(c.env.DB, 'SELECT * FROM approvals WHERE id = ?1', id);
-  if (!apr) return c.json({ error: 'not found' }, 404);
-  if (apr.status !== 'pending') return c.json({ error: `approval is ${apr.status}, not pending` }, 409);
-  const b = await c.req.json<{ edits?: Record<string, unknown>; approved_by?: string }>().catch(() => ({}) as any);
-
-  const after = JSON.parse(apr.after_json);
-  if (b.edits && typeof b.edits === 'object') Object.assign(after, b.edits);
-
-  const site = await one<any>(c.env.DB, 'SELECT * FROM sites WHERE id = ?1', apr.site_id);
-  if (!site) return c.json({ error: 'site missing' }, 500);
-  if (!c.env.ENCRYPTION_KEY) return c.json({ error: 'ENCRYPTION_KEY is not configured' }, 503);
-  const { decryptSecret } = await import('../crypto');
-  const wp = { url: site.wp_url, username: site.wp_username, appPassword: await decryptSecret(site.wp_app_password_enc, c.env.ENCRYPTION_KEY) };
-
-  try {
-    await withSiteLock(c.env, apr.site_id, `approve:${apr.id}`, async () => {
-      if (apr.kind === 'meta') {
-        const audit = await many<{ content: string }>(
-          c.env.DB,
-          apr.run_id
-            ? "SELECT content FROM artifacts WHERE run_id = ?1 AND type = 'audit' ORDER BY created_at DESC LIMIT 1"
-            : "SELECT content FROM artifacts WHERE client_id = ?1 AND type = 'audit' ORDER BY created_at DESC LIMIT 1",
-          ...(apr.run_id ? [apr.run_id] : [apr.client_id])
-        );
-        const pages = audit.length ? (JSON.parse(audit[0].content).pages ?? []) : [];
-        const wpType = (pages.find((p: any) => p.id === apr.post_id)?.wp_type as 'page' | 'post') ?? 'page';
-        const result = await applyMeta(c.env, wp, apr.post_id, wpType, {
-          title: String(after.title ?? ''),
-          description: String(after.description ?? ''),
-          focus_keyword: after.focus_keyword ? String(after.focus_keyword) : undefined,
-        });
-        if (!result.verified) throw new Error('WP verification failed after meta write — check the site manually before retrying');
-      } else {
-        if (!apr.post_id) throw new Error('draft post id missing');
-        await publishPost(c.env, wp, apr.post_id);
-      }
-    });
-
-    await exec(
-      c.env.DB,
-      `UPDATE approvals SET status = 'published', after_json = ?2, edits_json = ?3, approved_by = ?4, approved_at = ?5, published_at = ?5 WHERE id = ?1`,
-      id, JSON.stringify(after), b.edits ? JSON.stringify(b.edits) : null, b.approved_by ?? 'agency admin', nowIso()
-    );
-    const before = apr.before_json ? JSON.parse(apr.before_json) : null;
-    await insert(c.env.DB, 'agent_logs', {
-      id: newId('log'), client_id: apr.client_id, run_id: apr.run_id, agent: 'you',
-      action: `Approved ${apr.kind} change for "${apr.post_title}"`,
-      before_val: before ? (before.title ?? '(new draft)') : '(new draft)',
-      after_val: String(after.title ?? 'published'),
-      cost_paise: 0, status: 'approved', created_at: nowIso(),
-    });
-    return c.json({ ok: true, status: 'published' });
-  } catch (err) {
-    await exec(c.env.DB, `UPDATE approvals SET status = 'failed', reject_reason = ?2 WHERE id = ?1`, id, String(err).slice(0, 300));
-    await insert(c.env.DB, 'agent_logs', {
-      id: newId('log'), client_id: apr.client_id, run_id: apr.run_id, agent: 'you',
-      action: `Approval publish failed for "${apr.post_title}"`,
-      before_val: null, after_val: String(err).slice(0, 300), cost_paise: 0, status: 'failed', created_at: nowIso(),
-    });
-    return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
-  }
+  const b = await c.req.json<{ edits?: Record<string, unknown> }>().catch(() => ({}) as { edits?: Record<string, unknown> });
+  const r = await publishApproval(c.env, c.req.param('id'), { edits: b.edits, by: actorLabel(c.get('actor')) });
+  return r.ok ? c.json({ ok: true, status: r.status }) : c.json({ error: r.error }, r.status as 404);
 });
 
 workRoutes.post('/api/approvals/:id/reject', async (c) => {
-  const id = c.req.param('id');
-  const apr = await one<any>(c.env.DB, 'SELECT * FROM approvals WHERE id = ?1', id);
-  if (!apr) return c.json({ error: 'not found' }, 404);
-  if (apr.status !== 'pending') return c.json({ error: `approval is ${apr.status}, not pending` }, 409);
-  const b = await c.req.json<{ reason?: string }>().catch(() => ({ reason: '' }) as any);
-  await exec(c.env.DB, `UPDATE approvals SET status = 'rejected', reject_reason = ?2, approved_at = ?3 WHERE id = ?1`, id, b.reason ?? 'rejected by agency', nowIso());
-  await insert(c.env.DB, 'agent_logs', {
-    id: newId('log'), client_id: apr.client_id, run_id: apr.run_id, agent: 'you',
-    action: `Rejected ${apr.kind} draft for "${apr.post_title}"`,
-    before_val: null, after_val: b.reason ?? 'rejected', cost_paise: 0, status: 'rejected', created_at: nowIso(),
-  });
-  return c.json({ ok: true });
+  const b = await c.req.json<{ reason?: string }>().catch(() => ({}) as { reason?: string });
+  const r = await rejectApproval(c.env, c.req.param('id'), { reason: b.reason, by: actorLabel(c.get('actor')) });
+  return r.ok ? c.json({ ok: true }) : c.json({ error: r.error }, r.status as 404);
+});
+
+/** Undo a published change (restores the old title/description, or un-publishes a post). */
+workRoutes.post('/api/approvals/:id/revert', async (c) => {
+  const r = await revertApproval(c.env, c.req.param('id'), { by: actorLabel(c.get('actor')) });
+  return r.ok ? c.json({ ok: true, status: r.status }) : c.json({ error: r.error }, r.status as 404);
 });
 
 workRoutes.get('/api/clients/:id/logs', async (c) => {
@@ -171,6 +107,12 @@ workRoutes.get('/api/artifacts/:id', async (c) => {
   const row = await one<any>(c.env.DB, 'SELECT * FROM artifacts WHERE id = ?1', c.req.param('id'));
   if (!row) return c.json({ error: 'not found' }, 404);
   return c.json(row);
+});
+
+/** Download a weekly report's PDF (agency side). */
+workRoutes.get('/api/artifacts/:id/pdf', async (c) => {
+  const row = await one<{ client_id: string; type: string; content: string }>(c.env.DB, 'SELECT client_id, type, content FROM artifacts WHERE id = ?1', c.req.param('id'));
+  return reportPdfResponse(c.env, row);
 });
 
 /** Razorpay Subscriptions webhook (§08). Signature verified with HMAC-SHA256.
@@ -224,9 +166,9 @@ workRoutes.get('/api/approvals', async (c) => {
   const status = c.req.query('status') ?? 'pending';
   const rows = await many<any>(
     c.env.DB,
-    `SELECT a.id, a.kind, a.post_id, a.post_title, a.status, a.created_at, a.run_id, a.client_id,
-            cl.name AS client_name, cl.slug AS client_slug
-       FROM approvals a JOIN clients cl ON cl.id = a.client_id
+    `SELECT a.id, a.kind, a.post_id, a.post_title, a.before_json, a.after_json, a.status, a.created_at, a.run_id, a.client_id,
+            cl.name AS client_name, cl.slug AS client_slug, s.wp_url
+       FROM approvals a JOIN clients cl ON cl.id = a.client_id LEFT JOIN sites s ON s.id = a.site_id
       WHERE a.status = ?1 ORDER BY a.created_at DESC LIMIT 100`,
     status
   );
@@ -281,5 +223,5 @@ workRoutes.get('/api/billing', async (c) => {
        FROM invoices i JOIN clients cl ON cl.id = i.client_id
       ORDER BY i.created_at DESC LIMIT 50`
   );
-  return c.json({ subscriptions: subs, invoices });
+  return c.json({ billing_required: billingRequired(c.env), subscriptions: subs, invoices });
 });

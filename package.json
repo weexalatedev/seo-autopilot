@@ -2,7 +2,7 @@
   "name": "weexalate-seo-pilot",
   "version": "0.1.0",
   "private": true,
-  "description": "WeExalate SEO Pilot — done-for-you SEO run by agents, sold as results. Cloudflare Workers + Hono + D1 + Queues + Durable Objects + R2.",
+  "description": "WeExalate SEO Pilot \u2014 done-for-you SEO run by agents, sold as results. Cloudflare Workers + Hono + D1 + Queues + Durable Objects + R2.",
   "type": "module",
   "engines": {
     "node": ">=22.18"
@@ -14,7 +14,8 @@
     "deploy": "npm run gen:ui && cf deploy",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "smoke": "bash scripts/smoke.sh"
+    "smoke": "bash scripts/smoke.sh",
+    "dev:demo": "npm run gen:ui && SEPILOT_DEMO=1 cf dev --port 8787"
   },
   "dependencies": {
     "hono": "^4.6.14"

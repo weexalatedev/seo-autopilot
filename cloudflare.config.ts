@@ -23,7 +23,7 @@ export default defineConfig({
       triggers.queue({ name: 'seo-pilot-jobs', maxBatchSize: 5, maxRetries: 2, retryDelay: 30 }),
       // Weekly rhythm, IST (UTC+5:30): Mon 09:00 full · Wed 09:00 content · Fri 17:00 report.
       triggers.scheduled({ schedule: '30 3 * * 1' }),
-      triggers.scheduled({ schedule: '0 9 * * 3' }),
+      triggers.scheduled({ schedule: '30 3 * * 3' }),
       triggers.scheduled({ schedule: '30 11 * * 5' }),
     ],
     env: {
@@ -39,6 +39,9 @@ export default defineConfig({
       CLINE_MODEL: bindings.secret(),
       RAZORPAY_WEBHOOK_SECRET: bindings.secret(),
       GSC_SERVICE_ACCOUNT_JSON: bindings.secret(),
+      // Demo data and WordPress fixtures: local only. `npm run dev:demo` reads DEMO_MODE=1 from .dev.vars.
+      // Never declared for a deploy, so production can't seed demo data.
+      DEMO_MODE: process.env.SEPILOT_DEMO === '1' ? bindings.secret() : false,
     },
 
     domains: [

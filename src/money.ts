@@ -14,9 +14,9 @@ export function formatINR(paise: number): string {
 
 /** Model list prices in USD cents per million tokens (in/out). Verify before quoting a client. */
 export const MODEL_PRICES_USD_CENTS_PER_MTOK: Record<string, { in: number; out: number }> = {
-  'claude-3-5-haiku-latest': { in: 80, out: 400 },
-  'claude-sonnet-4-5': { in: 300, out: 1500 },
-  'deepseek-v3.2': { in: 28, out: 42 }, // Cline pass-through, approximate
+  'claude-haiku-5-5': { in: 10, out: 50 },    // $0.10 / $0.50 per MTok (prompts up to 100K tokens)
+  'claude-sonnet-5-5': { in: 200, out: 1000 }, // $2 / $10 per MTok
+  'deepseek/deepseek-chat': { in: 28, out: 42 }, // Cline pass-through, approximate
 };
 
 /** Convert a USD-cents token cost to paise at the configured USD→INR rate. */

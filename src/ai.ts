@@ -1,6 +1,7 @@
 // AI provider layer (blueprint §03):
 //  - Haiku does the volume, Sonnet does the thinking
-//  - Fallback order: Anthropic → (retry once) → Cline DeepSeek → fail + alert
+//  - Fallback order: Anthropic → Cline (when both keys are set) → fail + alert;
+//    Cline only → Cline, retried once
 //  - Every call: cap pre-check, strict-JSON validation, spend row in D1
 //  - No keys configured (or AI_MOCK=1) → deterministic mock provider
 
@@ -9,24 +10,27 @@ import { insert, nowIso } from './db';
 import { istDate } from './ids';
 import { usdCentsToPaise, MODEL_PRICES_USD_CENTS_PER_MTOK } from './money';
 import { extractJson } from './validate';
-import { mockMeta, mockReport, mockStrategy, mockOutline, mockContentFill } from './ai-mock';
+import { mockMeta, mockReport, mockStrategy, mockOutline, mockContentFill, mockOnPage, mockSkill } from './ai-mock';
 import type { Env } from './types';
 
-export type AiTask = 'meta' | 'strategy' | 'outline' | 'content_fill' | 'report';
+export type AiTask = 'meta' | 'strategy' | 'outline' | 'content_fill' | 'report' | 'onpage' | 'skill' | 'router';
 
 const TASK_MODEL: Record<AiTask, string> = {
-  meta: 'claude-3-5-haiku-latest',
-  strategy: 'claude-sonnet-4-5',
-  outline: 'claude-sonnet-4-5',
-  content_fill: 'claude-3-5-haiku-latest',
-  report: 'claude-3-5-haiku-latest',
+  meta: 'claude-haiku-5-5',
+  strategy: 'claude-sonnet-5-5',
+  outline: 'claude-sonnet-5-5',
+  content_fill: 'claude-haiku-5-5',
+  report: 'claude-haiku-5-5',
+  onpage: 'claude-haiku-5-5',
+  skill: 'claude-haiku-5-5',
+  router: 'claude-haiku-5-5',
 };
 
 /** Rough upper-bound cost per call, for the cap pre-check (paise). */
 const ESTIMATE_PAISE: Record<string, number> = {
-  'claude-3-5-haiku-latest': 200,
-  'claude-sonnet-4-5': 1500,
-  'deepseek-v3.2': 60,
+  'claude-haiku-5-5': 30,
+  'claude-sonnet-5-5': 1000,
+  'deepseek/deepseek-chat': 60,
   mock: 0,
 };
 
@@ -47,17 +51,28 @@ async function callAnthropic(env: Env, model: string, system: string, user: stri
   const res = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'x-api-key': env.ANTHROPIC_API_KEY ?? '', 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-    body: JSON.stringify({ model, max_tokens: maxTokens, temperature: 0.2, system, messages: [{ role: 'user', content: user }] }),
+    // Current Claude models think adaptively and reject a custom temperature. Effort keeps the
+    // thinking short for these structured tasks; the extra max_tokens leaves room for it.
+    body: JSON.stringify({
+      model,
+      max_tokens: maxTokens + 4000,
+      output_config: { effort: model.includes('haiku') ? 'low' : 'medium' },
+      system,
+      messages: [{ role: 'user', content: user }],
+    }),
   });
   if (!res.ok) throw new AiError(`anthropic ${res.status}: ${(await res.text()).slice(0, 300)}`);
   const body = await res.json<any>();
-  const text = (body.content ?? []).map((c: any) => c.text ?? '').join('');
+  if (body.stop_reason === 'refusal') throw new AiError('anthropic declined the request');
+  if (body.stop_reason === 'max_tokens') throw new AiError('anthropic reply was cut off (max_tokens)');
+  const text = (body.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text ?? '').join('');
   if (!text) throw new AiError('anthropic returned empty content');
   return { text, tokensIn: body.usage?.input_tokens ?? 0, tokensOut: body.usage?.output_tokens ?? 0 };
 }
 
 async function callCline(env: Env, model: string, system: string, user: string, maxTokens: number): Promise<{ text: string; tokensIn: number; tokensOut: number }> {
-  const base = env.CLINE_BASE_URL?.trim() || 'https://api.cline.bot/v1';
+  // Cline's OpenAI-compatible API lives under /api/v1 (docs.cline.bot/api/overview).
+  const base = env.CLINE_BASE_URL?.trim() || 'https://api.cline.bot/api/v1';
   const res = await fetch(`${base.replace(/\/$/, '')}/chat/completions`, {
     method: 'POST',
     headers: { authorization: `Bearer ${env.CLINE_API_KEY ?? ''}`, 'content-type': 'application/json' },
@@ -86,6 +101,9 @@ function mockCall(task: AiTask, data: unknown): Record<string, unknown> {
     case 'outline': return mockOutline(d);
     case 'content_fill': return mockContentFill(d);
     case 'report': return mockReport(d);
+    case 'onpage': return mockOnPage(d);
+    case 'skill': return mockSkill(d);
+    case 'router': return { skill: null };
   }
 }
 
@@ -111,7 +129,8 @@ export async function runAi(
 
   const useMock = env.AI_MOCK === '1' || (!env.ANTHROPIC_API_KEY && !env.CLINE_API_KEY);
   const usdInr = Number(env.USD_INR ?? 88);
-  const clineModel = env.CLINE_MODEL || 'deepseek-v3.2';
+  // Cline model ids are provider-prefixed, e.g. deepseek/deepseek-chat or anthropic/claude-sonnet-4-6.
+  const clineModel = env.CLINE_MODEL?.trim() || 'deepseek/deepseek-chat';
 
   let attempt = 0;
   let lastErr: unknown = null;
@@ -123,7 +142,7 @@ export async function runAi(
       if (useMock) {
         provider = 'mock'; billedModel = 'mock';
         out = { text: JSON.stringify(mockCall(task, opts.data)), tokensIn: 0, tokensOut: 0 };
-      } else if (env.ANTHROPIC_API_KEY) {
+      } else if (env.ANTHROPIC_API_KEY && (attempt === 0 || !env.CLINE_API_KEY)) {
         provider = 'anthropic'; billedModel = model;
         const prompt = attempt === 0 ? opts.user : opts.user + JSON_RULES + '\nYour previous reply was not valid JSON. Return ONLY the JSON object.';
         out = await callAnthropic(env, model, opts.system, prompt, maxTokens);
@@ -132,7 +151,7 @@ export async function runAi(
         out = await callCline(env, clineModel, opts.system, opts.user + JSON_RULES, maxTokens);
       }
       const json = extractJson(out.text);
-      const p = MODEL_PRICES_USD_CENTS_PER_MTOK[billedModel] ?? MODEL_PRICES_USD_CENTS_PER_MTOK['deepseek-v3.2'];
+      const p = MODEL_PRICES_USD_CENTS_PER_MTOK[billedModel] ?? MODEL_PRICES_USD_CENTS_PER_MTOK['deepseek/deepseek-chat'];
       const costUsdCents = provider === 'mock' ? 0
         : Math.round((out.tokensIn * p.in + out.tokensOut * p.out) / 1_000_000);
       const costPaise = usdCentsToPaise(costUsdCents, usdInr);

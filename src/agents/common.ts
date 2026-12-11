@@ -4,6 +4,8 @@
 import { insert, nowIso, exec, one } from '../db';
 import type { AgentName, ClientRow, Env, RunStepRow, SiteRow, VoiceCardContent } from '../types';
 import { newId } from '../ids';
+import { effectiveSeoPlugin, getSettings } from '../settings';
+import type { WpSite } from '../wp';
 
 export interface AgentCtx {
   env: Env;
@@ -46,12 +48,28 @@ export function systemFromVoice(voice: VoiceCardContent | null): string {
     '- If the facts are missing, return {"needs_info": "..."} instead of guessing.',
   ].join('\n');
   if (!voice) return rules;
+  const own = voice.client_prompt?.trim()
+    ? [
+        "CLIENT'S OWN PROMPT (written by the client about their business and how they like to sound. Follow it where it",
+        'does not conflict with the agency prompt or the GLOBAL SEO RULES, which both outrank it):',
+        voice.client_prompt.trim(),
+      ].join('\n')
+    : '';
+  const standing = voice.global_prompt?.trim()
+    ? [
+        'CLIENT GLOBAL PROMPT (standing instructions from the agency for every piece of work for this client:',
+        'titles, descriptions, posts and reports. Follow them closely. Where they conflict with the GLOBAL SEO RULES',
+        'below, the GLOBAL SEO RULES win):',
+        voice.global_prompt.trim(),
+      ].join('\n')
+    : '';
   const card = [
     'BRAND VOICE CARD (versioned — follow exactly):',
     `- Business & services: ${voice.business}. Services: ${voice.services.join(', ')}`,
     `- Cities served: ${voice.cities.join(', ')}`,
     `- Audience: ${voice.audience}. Do NOT sell to: ${voice.not_audience}`,
     `- Tone: ${voice.tone}`,
+    `- Words and phrases to use: ${(voice.words_to_use ?? []).join(', ') || '(none)'}`,
     `- Banned words (never use): ${voice.banned_words.join(', ') || '(none)'}`,
     `- Competitors never to mention: ${voice.competitors_never_mention.join(', ') || '(none)'}`,
     `- Claims/prices never to invent: ${voice.claims_never_invent.join(', ') || '(none)'}`,
@@ -60,7 +78,7 @@ export function systemFromVoice(voice: VoiceCardContent | null): string {
     `- Bad copy examples to avoid: ${voice.bad_examples.join(' | ') || '(none)'}`,
     `- Real customer questions: ${voice.real_questions.join(' | ') || '(none)'}`,
   ].join('\n');
-  return `${card}\n\n${rules}`;
+  return [card, own, standing, rules].filter(Boolean).join('\n\n');
 }
 
 export async function startStep(env: Env, runId: string, agent: AgentName): Promise<string> {
@@ -112,7 +130,7 @@ export async function addRunCost(env: Env, runId: string, costPaise: number): Pr
 }
 
 /** Decrypt the site's WP app password (AES-GCM, key in Workers Secrets). Never log it. */
-export async function wpSite(ctx: AgentCtx): Promise<{ url: string; username: string; appPassword: string }> {
+export async function wpSite(ctx: AgentCtx): Promise<WpSite> {
   if (!ctx.site.wp_app_password_enc) throw new Error('site has no app password stored yet');
   if (!ctx.env.ENCRYPTION_KEY) throw new Error('ENCRYPTION_KEY secret not configured');
   const { decryptSecret } = await import('../crypto');
@@ -120,6 +138,7 @@ export async function wpSite(ctx: AgentCtx): Promise<{ url: string; username: st
     url: ctx.site.wp_url,
     username: ctx.site.wp_username,
     appPassword: await decryptSecret(ctx.site.wp_app_password_enc, ctx.env.ENCRYPTION_KEY),
+    seo: effectiveSeoPlugin(await getSettings(ctx.env, ctx.clientId)),
   };
 }
 

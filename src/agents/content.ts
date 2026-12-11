@@ -11,14 +11,20 @@ import type { AiInfo } from '../types';
 
 interface CalendarSlot { week: number; title: string; keyword: string; type: string }
 
-export async function runContentAgent(ctx: AgentCtx): Promise<{ draftedTitle: string | null; reason?: string; ai: AiInfo }> {
+export async function runContentAgent(ctx: AgentCtx, opts: { topic?: string } = {}): Promise<{ draftedTitle: string | null; reason?: string; ai: AiInfo }> {
+  const topic = opts.topic?.replace(/\s+/g, ' ').trim().slice(0, 140);
+  const slot: CalendarSlot | null = topic ? { week: 0, title: topic.replace(/^./, (c) => c.toUpperCase()), keyword: topic.toLowerCase(), type: 'blog' } : await nextSlot(ctx);
+  if (!slot) return { draftedTitle: null, reason: 'no content calendar yet, or the calendar is used up for this cycle — run the weekly strategy first', ai: {} };
+  return draftSlot(ctx, slot);
+}
 
+async function nextSlot(ctx: AgentCtx): Promise<CalendarSlot | null> {
   const cal = await many<{ id: string; content: string }>(
     ctx.env.DB,
     "SELECT id, content FROM artifacts WHERE client_id = ?1 AND type = 'content_calendar' ORDER BY created_at DESC LIMIT 1",
     ctx.clientId
   );
-  if (!cal.length) return { draftedTitle: null, reason: 'no content calendar yet — run the weekly strategy first', ai: {} };
+  if (!cal.length) return null;
 
   const calendar: CalendarSlot[] = (JSON.parse(cal[0].content).calendar ?? []) as CalendarSlot[];
   const existing = await many<{ post_title: string }>(
@@ -27,8 +33,10 @@ export async function runContentAgent(ctx: AgentCtx): Promise<{ draftedTitle: st
     ctx.clientId
   );
   const done = new Set(existing.map((e) => e.post_title.toLowerCase()));
-  const slot = calendar.find((s) => s && !done.has((s.title ?? '').toLowerCase()));
-  if (!slot) return { draftedTitle: null, reason: 'calendar exhausted for this cycle', ai: {} };
+  return calendar.find((s) => s && !done.has((s.title ?? '').toLowerCase())) ?? null;
+}
+
+async function draftSlot(ctx: AgentCtx, slot: CalendarSlot): Promise<{ draftedTitle: string | null; reason?: string; ai: AiInfo }> {
 
 
   const brief = {

@@ -22,7 +22,11 @@ export function clampTitle(title: string, max = 60): string {
   if (t.length <= max) return t;
   const cut = t.slice(0, max + 1);
   const lastSpace = cut.lastIndexOf(' ');
-  return (lastSpace > 30 ? cut.slice(0, lastSpace) : t.slice(0, max)).replace(/[|,\-–]\s*$/, '').trim();
+  let out = lastSpace > 30 ? cut.slice(0, lastSpace) : t.slice(0, max);
+  // Prefer ending at a whole segment ("Page | Brand") over a cut-off phrase after a separator.
+  const seps = [' | ', ' — ', ' – ', ' - ', ': '].map((sep) => out.lastIndexOf(sep)).filter((i) => i >= 30);
+  if (seps.length) out = out.slice(0, Math.max(...seps));
+  return out.replace(/[\s|,:;\-–—]+$/, '').trim();
 }
 
 /** Bring a meta description into the 120–155 window. Returns null if it cannot fit honestly. */
