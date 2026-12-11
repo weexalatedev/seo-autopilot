@@ -4,6 +4,8 @@
 import { insert, nowIso, exec, one } from '../db';
 import type { AgentName, ClientRow, Env, RunStepRow, SiteRow, VoiceCardContent } from '../types';
 import { newId } from '../ids';
+import { effectiveSeoPlugin, getSettings } from '../settings';
+import type { WpSite } from '../wp';
 
 export interface AgentCtx {
   env: Env;
@@ -112,7 +114,7 @@ export async function addRunCost(env: Env, runId: string, costPaise: number): Pr
 }
 
 /** Decrypt the site's WP app password (AES-GCM, key in Workers Secrets). Never log it. */
-export async function wpSite(ctx: AgentCtx): Promise<{ url: string; username: string; appPassword: string }> {
+export async function wpSite(ctx: AgentCtx): Promise<WpSite> {
   if (!ctx.site.wp_app_password_enc) throw new Error('site has no app password stored yet');
   if (!ctx.env.ENCRYPTION_KEY) throw new Error('ENCRYPTION_KEY secret not configured');
   const { decryptSecret } = await import('../crypto');
@@ -120,6 +122,7 @@ export async function wpSite(ctx: AgentCtx): Promise<{ url: string; username: st
     url: ctx.site.wp_url,
     username: ctx.site.wp_username,
     appPassword: await decryptSecret(ctx.site.wp_app_password_enc, ctx.env.ENCRYPTION_KEY),
+    seo: effectiveSeoPlugin(await getSettings(ctx.env, ctx.clientId)),
   };
 }
 

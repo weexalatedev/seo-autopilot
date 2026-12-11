@@ -7,17 +7,22 @@ import { exec, insert, many, nowIso, one } from './db';
 import { newId } from './ids';
 import { withSiteLock } from './do';
 import { decryptSecret } from './crypto';
+import { effectiveSeoPlugin, getSettings } from './settings';
 import { applyMeta, publishPost, setPostStatus, type WpSite } from './wp';
 
 export type PublishResult = { ok: true; status: 'published' | 'reverted' | 'rejected' } | { ok: false; status: number; error: string };
 
 async function loadWp(env: Env, siteId: string): Promise<WpSite> {
-  const site = await one<{ wp_url: string; wp_username: string; wp_app_password_enc: string }>(
-    env.DB, 'SELECT wp_url, wp_username, wp_app_password_enc FROM sites WHERE id = ?1', siteId
+  const site = await one<{ client_id: string; wp_url: string; wp_username: string; wp_app_password_enc: string }>(
+    env.DB, 'SELECT client_id, wp_url, wp_username, wp_app_password_enc FROM sites WHERE id = ?1', siteId
   );
   if (!site) throw new Error('site missing');
   if (!env.ENCRYPTION_KEY) throw new Error('ENCRYPTION_KEY is not configured');
-  return { url: site.wp_url, username: site.wp_username, appPassword: await decryptSecret(site.wp_app_password_enc, env.ENCRYPTION_KEY) };
+  return {
+    url: site.wp_url, username: site.wp_username,
+    appPassword: await decryptSecret(site.wp_app_password_enc, env.ENCRYPTION_KEY),
+    seo: effectiveSeoPlugin(await getSettings(env, site.client_id)),
+  };
 }
 
 /** WordPress type and public link of the page an approval targets, from the latest audit. */

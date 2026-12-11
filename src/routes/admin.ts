@@ -8,7 +8,8 @@ import { exec, insert, many, nowIso, one } from '../db';
 import { newId, istMonth } from '../ids';
 import { encryptSecret } from '../crypto';
 import type { AppEnv } from '../auth';
-import { probeSite } from '../wp';
+import { detectSeoPlugin, probeSite, type WpSite } from '../wp';
+import { effectiveSeoPlugin, getSettings, saveSettings, validateSettings } from '../settings';
 import { bootstrap } from '../seed';
 import { monthlySpendPaise } from '../caps';
 import { billingRequired } from '../billing';
@@ -113,7 +114,10 @@ adminRoutes.post('/api/clients', async (c) => {
     }),
     created_by: 'agency', created_at: nowIso(),
   });
-  return c.json({ ok: true, client_id: clientId, slug, probe }, 201);
+  const seo = probe.ok && !b.skip_probe
+    ? await rememberSeoPlugin(c.env, clientId, { url: b.wp_url, username: b.wp_username, appPassword: b.wp_app_password })
+    : null;
+  return c.json({ ok: true, client_id: clientId, slug, probe, seo_plugin: seo }, 201);
 });
 
 adminRoutes.get('/api/clients/:id', async (c) => {
@@ -190,7 +194,8 @@ adminRoutes.post('/api/clients/:id/probe-wp', async (c) => {
   const appPassword = await decryptSecret(site.wp_app_password_enc, c.env.ENCRYPTION_KEY);
   const probe = await probeSite(c.env, { url: site.wp_url, username: site.wp_username, appPassword });
   await exec(c.env.DB, 'UPDATE sites SET health = ?2, last_wp_ok_at = ?3 WHERE id = ?1', site.id, probe.ok ? 'ok' : 'error', probe.ok ? nowIso() : site.last_wp_ok_at);
-  return c.json(probe);
+  const seo = probe.ok ? await rememberSeoPlugin(c.env, id, { url: site.wp_url, username: site.wp_username, appPassword }) : null;
+  return c.json({ ...probe, seo_plugin: seo });
 });
 
 adminRoutes.get('/api/clients/:id/voice', async (c) => {
@@ -276,6 +281,7 @@ adminRoutes.patch('/api/clients/:id/site', async (c) => {
       plainPassword = await decryptSecret(next.enc, c.env.ENCRYPTION_KEY);
     }
     probe = await probeSite(c.env, { url: next.wp_url, username: next.wp_username, appPassword: plainPassword });
+    if (probe.ok) probe = { ...probe, detail: `${probe.detail} · ${await rememberSeoPlugin(c.env, id, { url: next.wp_url, username: next.wp_username, appPassword: plainPassword })}` };
   }
   await exec(
     c.env.DB,
@@ -303,4 +309,44 @@ adminRoutes.post('/api/clients/:id/analytics/refresh', async (c) => {
 
 adminRoutes.get('/api/clients/:id/analytics', async (c) => {
   return c.json(await analyticsSummary(c.env, c.req.param('id')));
+});
+
+/** After a good connection check, remember which SEO plugin the site runs (used when the setting is "auto"). */
+async function rememberSeoPlugin(env: AppEnv['Bindings'], clientId: string, site: WpSite): Promise<string> {
+  const d = await detectSeoPlugin(env, site).catch((e) => ({ plugin: null, detail: String(e).slice(0, 200) }));
+  if (d.plugin) {
+    const cur = await getSettings(env, clientId);
+    if (cur.seo_plugin_detected !== d.plugin) await saveSettings(env, clientId, { seo_plugin_detected: d.plugin });
+  }
+  return d.detail;
+}
+
+/** Automation settings for one client (modes, protected pages, SEO plugin, schedule, alerts, goals, roundups). */
+adminRoutes.get('/api/clients/:id/settings', async (c) => {
+  const id = c.req.param('id');
+  if (!(await one(c.env.DB, 'SELECT id FROM clients WHERE id = ?1', id))) return c.json({ error: 'not found' }, 404);
+  const s = await getSettings(c.env, id);
+  return c.json({ settings: s, seo_plugin_in_use: effectiveSeoPlugin(s) });
+});
+
+adminRoutes.put('/api/clients/:id/settings', async (c) => {
+  const id = c.req.param('id');
+  if (!(await one(c.env.DB, 'SELECT id FROM clients WHERE id = ?1', id))) return c.json({ error: 'not found' }, 404);
+  const b = await c.req.json<Record<string, unknown>>().catch(() => null);
+  if (!b || typeof b !== 'object') return c.json({ error: 'JSON body required' }, 400);
+  delete b.seo_plugin_detected; // only the connection check sets this
+  const v = validateSettings(b);
+  if ('error' in v) return c.json({ error: v.error }, 400);
+  const before = await getSettings(c.env, id);
+  const after = await saveSettings(c.env, id, v.values);
+  const changed = Object.keys(v.values).filter((k) => JSON.stringify((before as any)[k]) !== JSON.stringify((after as any)[k]));
+  if (changed.length) {
+    await insert(c.env.DB, 'agent_logs', {
+      id: newId('log'), client_id: id, run_id: null, agent: 'you', action: 'Automation settings changed',
+      before_val: changed.map((k) => `${k}: ${JSON.stringify((before as any)[k])}`).join('; ').slice(0, 500),
+      after_val: changed.map((k) => `${k}: ${JSON.stringify((after as any)[k])}`).join('; ').slice(0, 500),
+      cost_paise: 0, status: 'done', created_at: nowIso(),
+    });
+  }
+  return c.json({ ok: true, settings: after, seo_plugin_in_use: effectiveSeoPlugin(after) });
 });

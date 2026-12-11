@@ -2,12 +2,35 @@
 // Rules from the blueprint:
 //  - App password auth only (Basic), scoped Editor user, encrypted at rest in D1
 //  - Read-before-write, write, then VERIFY — never retry a WP write blind
-//  - Meta goes through Rank Math fields + a re-save to clear Rank Math's cache
+//  - Meta goes through the site's SEO plugin:
+//      Rank Math → its post meta (exposed by our mu-plugin) + a re-save to clear its cache
+//      AIOSEO (free or paid) → the aioseo_meta_data REST field AIOSEO adds itself
 //  - DEMO_MODE=1 (or *.demo. host) → fixtures so local dev needs no real site
 
 import type { Env } from './types';
 
-export interface WpSite { url: string; username: string; appPassword: string }
+export type SeoPlugin = 'rank_math' | 'aioseo';
+export interface WpSite { url: string; username: string; appPassword: string; seo?: SeoPlugin }
+
+const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
+
+/** Reads title, description and focus keyword from a /wp/v2 item for the given SEO plugin. Exported for tests. */
+export function readSeo(item: any, plugin: SeoPlugin): { title: string | null; description: string | null; focus_keyword: string | null } {
+  if (plugin === 'aioseo') {
+    const a = item?.aioseo_meta_data ?? {};
+    let kw: unknown = a.keyphrases?.focus?.keyphrase;
+    if (kw === undefined && typeof a.keyphrases === 'string') {
+      try { kw = JSON.parse(a.keyphrases)?.focus?.keyphrase; } catch { kw = undefined; }
+    }
+    return { title: str(a.title), description: str(a.description), focus_keyword: str(kw) };
+  }
+  const m = item?.meta ?? {};
+  return {
+    title: str(m['rank_math_title'] ?? m['_rank_math_title']),
+    description: str(m['rank_math_description'] ?? m['_rank_math_description']),
+    focus_keyword: str(m['rank_math_focus_keyword'] ?? m['_rank_math_focus_keyword']),
+  };
+}
 export interface WpPage {
   id: number;
   wp_type: 'page' | 'post';
@@ -57,7 +80,7 @@ export async function listContent(env: Env, site: WpSite): Promise<WpPage[]> {
     if (!res.ok) throw new Error(`WP ${wp_type} list failed: ${res.status} ${(await res.text()).slice(0, 200)}`);
     const rows = await res.json<any[]>();
     for (const r of rows ?? []) {
-      const m = r.meta ?? {};
+      const seo = readSeo(r, site.seo ?? 'rank_math');
       out.push({
         id: r.id,
         wp_type: wp_type === 'pages' ? 'page' : 'post',
@@ -68,9 +91,9 @@ export async function listContent(env: Env, site: WpSite): Promise<WpPage[]> {
         excerpt: stripHtml(r.excerpt?.rendered ?? ''),
         content: stripHtml(r.content?.rendered ?? ''),
         modified: r.modified ?? '',
-        meta_title: m['rank_math_title'] ?? m['_rank_math_title'] ?? null,
-        meta_description: m['rank_math_description'] ?? m['_rank_math_description'] ?? null,
-        focus_keyword: m['rank_math_focus_keyword'] ?? m['_rank_math_focus_keyword'] ?? null,
+        meta_title: seo.title,
+        meta_description: seo.description,
+        focus_keyword: seo.focus_keyword,
       });
     }
   }
@@ -91,40 +114,69 @@ export async function createDraftPost(env: Env, site: WpSite, input: { title: st
 
 export interface MetaToApply { title: string; description: string; focus_keyword?: string }
 
-/** Apply Rank Math meta, then re-save to flush RM cache, then VERIFY (never retry blind). */
+/** Apply the SEO title + description, then VERIFY by reading it back (never retry blind).
+ * Rank Math: write its meta (focus keyword too) and re-save the post to flush its cache.
+ * AIOSEO: write aioseo_meta_data; the focus keyphrase stays in the app (AIOSEO's API doesn't document it). */
 export async function applyMeta(env: Env, site: WpSite, postId: number, wpType: 'page' | 'post', meta: MetaToApply): Promise<{ applied: boolean; verified: boolean; before: { title: string | null; description: string | null } }> {
   if (isDemo(env, site.url)) {
     return { applied: true, verified: true, before: { title: 'Home', description: null } };
   }
-  const base = `/wp-json/wp/v2/${wpType}/${postId}`;
+  const plugin = site.seo ?? 'rank_math';
+  const base = `/wp-json/wp/v2/${wpType === 'post' ? 'posts' : 'pages'}/${postId}`;
   const beforeRes = await wpFetch(site, `${base}?context=edit`);
   if (!beforeRes.ok) throw new Error(`WP read before write failed: ${beforeRes.status}`);
   const beforeBody = await beforeRes.json<any>();
-  const bm = beforeBody.meta ?? {};
-  const before = {
-    title: bm['rank_math_title'] ?? bm['_rank_math_title'] ?? null,
-    description: bm['rank_math_description'] ?? bm['_rank_math_description'] ?? null,
-  };
-  const writeBody = (prefix: string) => JSON.stringify({
-    meta: {
-      [`${prefix}rank_math_title`]: meta.title,
-      [`${prefix}rank_math_description`]: meta.description,
-      ...(meta.focus_keyword ? { [`${prefix}rank_math_focus_keyword`]: meta.focus_keyword } : {}),
-    },
-  });
-  let write = await wpFetch(site, base, { method: 'POST', body: writeBody('') });
-  if (!write.ok) write = await wpFetch(site, base, { method: 'POST', body: writeBody('_') });
-  if (!write.ok) throw new Error(`WP meta write failed: ${write.status} ${(await write.text()).slice(0, 200)}`);
-  const resave = await wpFetch(site, base, {
-    method: 'POST',
-    body: JSON.stringify({ content: beforeBody.content?.raw ?? beforeBody.content?.rendered ?? '' }),
-  });
-  if (!resave.ok) throw new Error(`WP re-save failed: ${resave.status}`);
-  const after = await (await wpFetch(site, `${base}?context=edit`)).json<any>();
-  const am = after.meta ?? {};
-  const gotTitle = am['rank_math_title'] ?? am['_rank_math_title'] ?? null;
-  const gotDesc = am['rank_math_description'] ?? am['_rank_math_description'] ?? null;
-  return { applied: true, verified: gotTitle === meta.title && gotDesc === meta.description, before };
+  if (plugin === 'aioseo' && beforeBody.aioseo_meta_data === undefined) {
+    throw new Error('AIOSEO fields are not available on this site (is All in One SEO active, and can this WordPress user edit SEO settings?)');
+  }
+  const b = readSeo(beforeBody, plugin);
+  const before = { title: b.title, description: b.description };
+
+  if (plugin === 'aioseo') {
+    const write = await wpFetch(site, base, {
+      method: 'POST',
+      body: JSON.stringify({ aioseo_meta_data: { title: meta.title, description: meta.description } }),
+    });
+    if (!write.ok) throw new Error(`AIOSEO write failed: ${write.status} ${(await write.text()).slice(0, 200)}`);
+  } else {
+    const writeBody = (prefix: string) => JSON.stringify({
+      meta: {
+        [`${prefix}rank_math_title`]: meta.title,
+        [`${prefix}rank_math_description`]: meta.description,
+        ...(meta.focus_keyword ? { [`${prefix}rank_math_focus_keyword`]: meta.focus_keyword } : {}),
+      },
+    });
+    let write = await wpFetch(site, base, { method: 'POST', body: writeBody('') });
+    if (!write.ok) write = await wpFetch(site, base, { method: 'POST', body: writeBody('_') });
+    if (!write.ok) throw new Error(`WP meta write failed: ${write.status} ${(await write.text()).slice(0, 200)}`);
+    const resave = await wpFetch(site, base, {
+      method: 'POST',
+      body: JSON.stringify({ content: beforeBody.content?.raw ?? beforeBody.content?.rendered ?? '' }),
+    });
+    if (!resave.ok) throw new Error(`WP re-save failed: ${resave.status}`);
+  }
+  const after = readSeo(await (await wpFetch(site, `${base}?context=edit`)).json<any>(), plugin);
+  return { applied: true, verified: after.title === meta.title && after.description === meta.description, before };
+}
+
+/** Which SEO plugin is active, from the REST namespaces the site advertises. null when neither is found. */
+export async function detectSeoPlugin(env: Env, site: WpSite): Promise<{ plugin: SeoPlugin | null; detail: string }> {
+  if (isDemo(env, site.url)) return { plugin: 'rank_math', detail: 'demo mode' };
+  const res = await wpFetch(site, '/wp-json/');
+  if (!res.ok) return { plugin: null, detail: `HTTP ${res.status}` };
+  const body = await res.json<any>().catch(() => null);
+  const ns: string[] = Array.isArray(body?.namespaces) ? body.namespaces : [];
+  return pickSeoPlugin(ns);
+}
+
+/** Exported for tests. */
+export function pickSeoPlugin(namespaces: string[]): { plugin: SeoPlugin | null; detail: string } {
+  const rm = namespaces.some((n) => n.startsWith('rankmath/'));
+  const aio = namespaces.some((n) => n.startsWith('aioseo/'));
+  if (rm && aio) return { plugin: 'rank_math', detail: 'both Rank Math and AIOSEO are active; using Rank Math (change it in Automation settings)' };
+  if (rm) return { plugin: 'rank_math', detail: 'Rank Math found' };
+  if (aio) return { plugin: 'aioseo', detail: 'All in One SEO found' };
+  return { plugin: null, detail: 'no supported SEO plugin found (Rank Math or All in One SEO)' };
 }
 
 /** Publish an approved draft post. */
