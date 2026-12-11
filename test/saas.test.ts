@@ -125,3 +125,38 @@ describe('global prompt per client', () => {
     expect((await call(env, 'PUT', '/api/clients/nope/voice', { token: MASTER, body: { content: { business: 'x' } } })).status).toBe(404);
   });
 });
+
+describe('approvals queue', () => {
+  async function setup() {
+    const env = makeEnv();
+    await addClient(env, 'cl_a', 'Acme');
+    await env.DB.prepare("INSERT INTO approvals (id, client_id, site_id, kind, post_id, post_title, before_json, after_json, status, created_at) VALUES ('apr_1', 'cl_a', 'site_cl_a', 'meta', 7, 'About', ?1, ?2, 'pending', '2026-12-01T00:00:00Z')")
+      .bind(JSON.stringify({ title: null, description: null, focus_keyword: null }), JSON.stringify({ post_id: 7, title: 'About Acme in Pune', description: 'A proposed description.', focus_keyword: 'acme pune' }))
+      .run();
+    return env;
+  }
+
+  it('returns the current and proposed values on the agency-wide queue, so cards are never blank', async () => {
+    const env = await setup();
+    const all = await call(env, 'GET', '/api/approvals?status=pending', { token: MASTER });
+    expect(all.status).toBe(200);
+    const a = all.json.approvals[0];
+    expect(a.client_name).toBe('Acme');
+    expect(JSON.parse(a.after_json).title).toBe('About Acme in Pune');
+    expect(JSON.parse(a.before_json).title).toBeNull();
+    expect(a.wp_url).toBe('https://example.com');
+    const one = await call(env, 'GET', '/api/clients/cl_a/approvals?status=pending', { token: MASTER });
+    expect(one.json.approvals[0].wp_url).toBe('https://example.com');
+  });
+
+  it('refuses to publish a blank title or description, and leaves the draft pending', async () => {
+    const env = await setup();
+    for (const edits of [{ title: '   ' }, { description: '' }]) {
+      const r = await call(env, 'POST', '/api/approvals/apr_1/approve', { token: MASTER, body: { edits } });
+      expect(r.status).toBe(400);
+      expect(r.json.error).toMatch(/can't be empty/);
+    }
+    const row = await env.DB.prepare("SELECT status FROM approvals WHERE id = 'apr_1'").first<{ status: string }>();
+    expect(row?.status).toBe('pending');
+  });
+});

@@ -56,7 +56,15 @@ export async function publishApproval(
 
   const after = JSON.parse(apr.after_json) as Record<string, unknown>;
   if (opts.edits && typeof opts.edits === 'object') {
-    for (const k of ['title', 'description', 'focus_keyword']) if (k in opts.edits) after[k] = opts.edits[k];
+    for (const k of ['title', 'description', 'focus_keyword']) {
+      if (k in opts.edits) after[k] = typeof opts.edits[k] === 'string' ? (opts.edits[k] as string).trim() : opts.edits[k];
+    }
+  }
+  if (apr.kind === 'meta') {
+    // Never write a blank title or description to a live page.
+    for (const k of ['title', 'description']) {
+      if (typeof after[k] !== 'string' || !(after[k] as string).trim()) return { ok: false, status: 400, error: `${k} can't be empty` };
+    }
   }
 
   try {

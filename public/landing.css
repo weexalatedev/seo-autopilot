@@ -131,3 +131,12 @@ details p { margin-top: .6rem; }
   .nav-cta .ghost { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+/* phone nav: keep brand and button on one line */
+.btn { white-space: nowrap; }
+@media (max-width: 520px) {
+  .brand small { display: none; }
+  .nav-row { gap: .75rem; }
+  .nav-cta .btn { padding-inline: .9rem; height: 2.4rem; }
+}
+.price .pill { align-self: flex-start; justify-self: start; width: fit-content; }

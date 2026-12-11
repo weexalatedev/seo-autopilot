@@ -55,8 +55,10 @@ workRoutes.get('/api/clients/:id/approvals', async (c) => {
   const status = c.req.query('status') ?? 'pending';
   const rows = await many<any>(
     c.env.DB,
-    `SELECT id, kind, post_id, post_title, before_json, after_json, status, reject_reason, approved_by, approved_at, published_at, created_at
-       FROM approvals WHERE client_id = ?1 AND status = ?2 ORDER BY created_at DESC LIMIT 100`,
+    `SELECT a.id, a.kind, a.post_id, a.post_title, a.before_json, a.after_json, a.status, a.reject_reason, a.approved_by, a.approved_at,
+            a.published_at, a.created_at, s.wp_url
+       FROM approvals a LEFT JOIN sites s ON s.id = a.site_id
+      WHERE a.client_id = ?1 AND a.status = ?2 ORDER BY a.created_at DESC LIMIT 100`,
     c.req.param('id'), status
   );
   return c.json({ approvals: rows });
@@ -164,9 +166,9 @@ workRoutes.get('/api/approvals', async (c) => {
   const status = c.req.query('status') ?? 'pending';
   const rows = await many<any>(
     c.env.DB,
-    `SELECT a.id, a.kind, a.post_id, a.post_title, a.status, a.created_at, a.run_id, a.client_id,
-            cl.name AS client_name, cl.slug AS client_slug
-       FROM approvals a JOIN clients cl ON cl.id = a.client_id
+    `SELECT a.id, a.kind, a.post_id, a.post_title, a.before_json, a.after_json, a.status, a.created_at, a.run_id, a.client_id,
+            cl.name AS client_name, cl.slug AS client_slug, s.wp_url
+       FROM approvals a JOIN clients cl ON cl.id = a.client_id LEFT JOIN sites s ON s.id = a.site_id
       WHERE a.status = ?1 ORDER BY a.created_at DESC LIMIT 100`,
     status
   );

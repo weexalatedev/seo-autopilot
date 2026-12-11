@@ -111,7 +111,7 @@ function toast(title, desc = '', variant = 'ok') {
 
 /* ---------- badges ---------- */
 function statusBadge(s) {
-  const map = { done: ['success', 'Done'], running: ['secondary', 'Running', 1], queued: ['outline', 'Queued'], paused: ['warning', 'Paused'], failed: ['destructive', 'Failed'] };
+  const map = { done: ['success', 'Done'], running: ['secondary', 'Running', 1], queued: ['outline', 'Queued'], paused: ['warning', 'Paused'], failed: ['destructive', 'Failed'], published: ['success', 'Live'], reverted: ['secondary', 'Undone'], pending: ['warning', 'Waiting for you'], rejected: ['secondary', 'Rejected'] };
   const m = map[s] ?? ['outline', s];
   return `<span class="badge ${m[0]} ${m[2] ? 'badge-dot pulse' : ''}">${esc(m[1])}</span>`;
 }
@@ -333,8 +333,12 @@ function highlightNav(hash) {
   $$('#sideNav [data-nav]').forEach((b) => b.classList.toggle('active', b.dataset.nav === hash));
 }
 async function render() {
-  const el = $('#content');
-  if (isClientUser()) return renderPortal(el);
+  // Each render draws into its own view. If the person moves on before a slow page
+  // finishes loading, that page writes into a detached view, never over the new one.
+  const el = document.createElement('div');
+  el.className = 'view';
+  $('#content').replaceChildren(el);
+  if (isClientUser()) return renderPortal(el).catch((e) => showLoadError(el, e));
   const parts = routeParts();
   const hash = location.hash || '#/';
   highlightNav(parts.length === 0 ? '#/' : '#/' + parts[0]);
@@ -352,8 +356,14 @@ async function render() {
     if (parts[0] === 'client' && parts[1]) return await renderClient(el, parts[1], parts[2] || 'overview');
     return await renderOverview(el);
   } catch (e) {
-    el.innerHTML = `<div class="alert alert-destructive"><div class="alert-title">Something failed</div><div class="alert-desc">${esc(e.message || e)}</div></div>`;
+    showLoadError(el, e);
   }
+}
+function showLoadError(el, e) {
+  el.innerHTML = `<div class="alert alert-destructive"><div class="alert-title">This page didn't load</div>
+    <div class="alert-desc">${esc(e?.message || e || 'Unknown error')}</div>
+    <button class="btn btn-outline btn-sm" data-retry style="margin-top:.75rem">${icon('rotate')}Try again</button></div>`;
+  $('[data-retry]', el)?.addEventListener('click', render);
 }
 
 /* ---------- shared actions ---------- */
@@ -557,7 +567,7 @@ async function renderClient(el, id, tab) {
           <div class="page-title" style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">${esc(c.name)}
             ${planBadge(c.plan)} ${healthBadge(d.site?.health)} ${c.kill_switch ? '<span class="badge destructive">KILL SWITCH ON</span>' : ''}
           </div>
-          <div class="page-desc mono">${esc(d.site?.wp_url ?? 'no site')} · ${inr(c.monthly_fee)}/mo · cap ${inr(c.ai_cap_monthly)}/mo · spend ${inr(d.month_spend_paise)} this month</div>
+          <div class="page-desc"><span class="mono">${esc(d.site?.wp_url ?? 'No site connected')}</span> · ${inr(c.monthly_fee)} a month · AI spend ${inr(d.month_spend_paise)} of ${inr(c.ai_cap_monthly)} this month</div>
         </div>
       </div>
       <div class="page-actions">
@@ -609,14 +619,14 @@ async function renderClientOverviewTab(body, id, d) {
       ${kpi('Clicks · 28d', latest?.clicks ?? '—', `baseline ${baseline?.clicks ?? 'not saved'}`, 'trendup')}
       ${kpi('AI spend this month', inr(d.month_spend_paise), `cap ${inr(d.client.ai_cap_monthly)}`, 'sparkles', d.month_spend_paise > d.client.ai_cap_monthly * 0.8 ? 'hot' : '')}
     </div>
-    ${impDelta != null && latest && baseline ? `<div class="alert"><div class="alert-title">Impressions ${impDelta >= 0 ? '+' : ''}${impDelta}% versus baseline</div><div class="alert-desc">${impDelta >= 0 ? 'Movement is compounding — keep the weekly rhythm.' : 'Flat early weeks are normal; foundations were fixed and content is queued.'}</div></div>` : ''}
+    ${impDelta != null && latest && baseline && latest !== baseline ? `<div class="alert"><div class="alert-title">Impressions ${impDelta >= 0 ? '+' : ''}${impDelta}% versus baseline</div><div class="alert-desc">${impDelta >= 0 ? 'Search impressions are up since the baseline was saved.' : 'Early weeks are often flat while fixes settle in and new posts get indexed.'}</div></div>` : ''}
     <div class="grid-2" style="margin-top:1rem">
-      <div class="card"><div class="card-header"><div class="card-title">Work</div><div class="card-desc">Keyword Map · Content Calendar · Approvals queue</div></div>
+      <div class="card"><div class="card-header"><div class="card-title">Work</div><div class="card-desc">Keyword map and content calendar</div></div>
         <div class="card-content" style="padding-top:0">
           ${(arts.artifacts || []).filter((a) => a.type === 'keyword_map' || a.type === 'content_calendar').slice(0, 6).map((a) =>
-            `<button class="artifact-link" data-art="${esc(a.id)}">${icon(a.type === 'keyword_map' ? 'database' : 'clock')}${esc(a.title)}<span class="cmdk-hint">${day(a.created_at)}</span></button>`).join('') || `<p class="hint">No strategy artifacts yet — run the weekly cycle.</p>`}
+            `<button class="artifact-link" data-art="${esc(a.id)}">${icon(a.type === 'keyword_map' ? 'database' : 'clock')}${esc(a.title)}<span class="cmdk-hint">${day(a.created_at)}</span></button>`).join('') || `<p class="hint">Nothing yet. The first weekly run makes these.</p>`}
         </div></div>
-      <div class="card"><div class="card-header"><div class="card-title">Proof</div><div class="card-desc">Reports (PDF in R2) · Audits · Agent log</div></div>
+      <div class="card"><div class="card-header"><div class="card-title">Proof</div><div class="card-desc">Weekly reports and site audits</div></div>
         <div class="card-content" style="padding-top:0">
           ${(arts.artifacts || []).filter((a) => a.type === 'report' || a.type === 'audit').slice(0, 6).map((a) =>
             `<button class="artifact-link" data-art="${esc(a.id)}">${icon(a.type === 'report' ? 'filetext' : 'shield')}${esc(a.title)}<span class="cmdk-hint">${day(a.created_at)}</span></button>`).join('') || `<p class="hint">No reports yet.</p>`}
@@ -629,62 +639,110 @@ async function renderClientOverviewTab(body, id, d) {
   }));
 }
 /* ---------- Approvals (client tab + shared actions) ---------- */
+const parseJson = (t) => { try { return t ? JSON.parse(t) : null; } catch { return null; } };
+const META_FIELDS = [
+  { key: 'title', label: 'Title', min: 30, max: 60, rows: 0 },
+  { key: 'description', label: 'Description', min: 120, max: 155, rows: 3 },
+  { key: 'focus_keyword', label: 'Focus keyword', rows: 0 },
+];
+const countLine = (len, f) => `${len} characters · aim for ${f.min} to ${f.max}`;
+function counterText(len, f) {
+  if (!f.max) return '';
+  const ok = len >= f.min && len <= f.max;
+  return `<span class="counter ${ok ? '' : 'warn'}" data-count="${f.key}">${countLine(len, f)}</span>`;
+}
+function nowValue(v) {
+  const t = typeof v === 'string' ? v.trim() : '';
+  return t ? `<span>${esc(t)}</span>` : '<span class="diff-empty">Not set</span>';
+}
+function draftEditLink(a, after) {
+  const base = typeof a.wp_url === 'string' && /^https?:\/\//i.test(a.wp_url) ? a.wp_url.replace(/\/+$/, '') : '';
+  const pid = Number(after.post_id ?? a.post_id);
+  if (!base || !Number.isFinite(pid) || pid <= 0) return '';
+  return `<a class="btn btn-outline btn-sm" href="${esc(base)}/wp-admin/post.php?post=${pid}&amp;action=edit" target="_blank" rel="noopener">${icon('filetext')}Open draft in WordPress</a>`;
+}
+/** A small, safe markdown preview: headings, lists and paragraphs. Everything is escaped first. */
+function miniMarkdown(md) {
+  const out = []; let list = false;
+  const inline = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+  for (const raw of String(md).split('\n')) {
+    const line = raw.trimEnd();
+    const h = /^(#{1,4})\s+(.*)$/.exec(line);
+    const li = /^\s*[-*]\s+(.*)$/.exec(line);
+    if (!li && list) { out.push('</ul>'); list = false; }
+    if (h) out.push(`<div class="md-h md-h${h[1].length}">${inline(h[2])}</div>`);
+    else if (li) { if (!list) { out.push('<ul>'); list = true; } out.push(`<li>${inline(li[1])}</li>`); }
+    else if (line.trim()) out.push(`<p>${inline(line)}</p>`);
+  }
+  if (list) out.push('</ul>');
+  return out.join('');
+}
 function approvalCard(a, { showClient = false } = {}) {
-  const after = JSON.parse(a.after_json || '{}');
-  const before = a.before_json ? JSON.parse(a.before_json) : null;
+  const after = parseJson(a.after_json) ?? a.after ?? {};
+  const before = parseJson(a.before_json) ?? a.before ?? {};
   const isMeta = a.kind === 'meta';
-  const clientTag = showClient ? `<span class="badge secondary">${esc(a.client_name ?? '')}</span>` : '';
-  return `<div class="card approval-card" data-aid="${esc(a.id)}">
-    <div class="card-header" style="flex-direction:row;align-items:center;justify-content:space-between;gap:.5rem">
-      <div style="min-width:0">
-        <div class="card-title" style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">
-          ${clientTag}<span class="badge outline">${isMeta ? 'Meta change' : 'New draft'}</span>${esc(a.post_title)}
-        </div>
-        <div class="card-desc mono">${when(a.created_at)}${a.run_id ? ' · run ' + esc(a.run_id.slice(0, 14)) : ''}</div>
-      </div>
-    </div>
-    <div class="card-content" style="padding-top:.25rem">
-      ${isMeta ? `
-      <div class="diff">
-        <div class="before"><div class="text-xs" style="font-weight:600;margin-bottom:.35rem">BEFORE</div>
-          <div class="mono" style="margin-bottom:.5rem">${esc(before?.title ?? '(no title)')}</div>
-          <div class="mono text-muted" style="font-size:.72rem">${esc(before?.description ?? '(no description)')}</div>
-        </div>
-        <div class="after">
-          <label class="label">Title</label><input class="input" data-edit="title" value="${esc(after.title ?? '')}">
-          <label class="label" style="margin-top:.6rem">Description</label><textarea class="textarea" rows="3" data-edit="description">${esc(after.description ?? '')}</textarea>
-          <label class="label" style="margin-top:.6rem">Focus keyword</label><input class="input" data-edit="focus_keyword" value="${esc(after.focus_keyword ?? '')}">
-        </div>
+  const clientTag = showClient && a.client_name ? `<a class="badge secondary" href="#/client/${esc(a.client_id)}/approvals">${esc(a.client_name)}</a>` : '';
+  const md = String(after.markdown ?? '');
+  const body = isMeta ? `
+      <div class="diff-grid">
+        <div class="diff-head"></div><div class="diff-head">Now on the site</div><div class="diff-head">Proposed</div>
+        ${META_FIELDS.map((f) => {
+          const val = String(after[f.key] ?? '');
+          const input = f.rows
+            ? `<textarea class="textarea" rows="${f.rows}" data-edit="${f.key}" aria-label="Proposed ${f.label.toLowerCase()}">${esc(val)}</textarea>`
+            : `<input class="input" data-edit="${f.key}" value="${esc(val)}" aria-label="Proposed ${f.label.toLowerCase()}"${f.key === 'focus_keyword' ? ' placeholder="Optional"' : ''}>`;
+          return `<div class="diff-label">${f.label}</div>
+            <div class="diff-now" data-k="Now on the site">${nowValue(before[f.key])}</div>
+            <div class="diff-next" data-k="Proposed">${input}${counterText(val.length, f)}</div>`;
+        }).join('')}
       </div>` : `
-      <label class="label">Draft content (editable markdown)</label>
-      <textarea class="textarea" rows="10" data-edit="markdown">${esc(after.markdown ?? '')}</textarea>`}
-      <div class="row" style="margin-top:.75rem">
-        <button class="btn btn-primary btn-sm" data-act="approve">${icon('check')}Approve & publish</button>
-        <button class="btn btn-ghost-destructive btn-sm" data-act="reject">${icon('x')}Reject</button>
-        <span class="hint" style="margin:0 0 0 auto">Approving writes to WordPress and verifies the write.</span>
-      </div>
+      <div class="draft-box">
+        ${after.keyword ? `<div class="hint" style="margin:0 0 .5rem">Target keyword: ${esc(after.keyword)}</div>` : ''}
+        <div class="draft-text">${md ? miniMarkdown(md.replace(/^\s*#\s+[^\n]*\n/, '').slice(0, 1800)) + (md.length > 1800 ? '<p class="hint">Preview cut short. Open the draft to read all of it.</p>' : '') : '<span class="diff-empty">No preview saved for this draft.</span>'}</div>
+      </div>`;
+  return `<div class="card approval-card" data-aid="${esc(a.id)}" data-kind="${esc(a.kind)}">
+    <div class="approval-head">
+      <div class="approval-tags">${clientTag}<span class="badge outline">${isMeta ? 'Title and description' : 'New blog post'}</span></div>
+      <div class="approval-title">${esc(a.post_title || after.title || 'Untitled page')}</div>
+      <div class="hint" style="margin:0">Drafted ${when(a.created_at)}</div>
+    </div>
+    <div class="approval-body">${body}</div>
+    <div class="approval-foot">
+      <button class="btn btn-primary btn-sm" data-act="approve">${icon('check')}${isMeta ? 'Approve and publish' : 'Publish post'}</button>
+      <button class="btn btn-ghost-destructive btn-sm" data-act="reject">${icon('x')}Reject</button>
+      ${isMeta ? '' : draftEditLink(a, after)}
+      <span class="hint approval-note">${isMeta ? 'Publishing writes this to WordPress and checks that it saved.' : 'Publishing makes the WordPress draft live as it is. Edit it in WordPress first if needed.'}</span>
     </div>
   </div>`;
 }
 
 function wireApprovalCard(card, onDone) {
   const id = card.dataset.aid;
+  $$('[data-edit]', card).forEach((inp) => inp.addEventListener('input', () => {
+    const f = META_FIELDS.find((x) => x.key === inp.dataset.edit);
+    const c = card.querySelector(`[data-count="${inp.dataset.edit}"]`);
+    if (f && f.max && c) { const len = inp.value.trim().length; c.textContent = countLine(len, f); c.classList.toggle('warn', len < f.min || len > f.max); }
+  }));
   card.querySelector('[data-act="approve"]').addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     const edits = {};
-    $$('[data-edit]', card).forEach((i) => { edits[i.dataset.edit] = i.value; });
+    $$('[data-edit]', card).forEach((i) => { edits[i.dataset.edit] = i.value.trim(); });
+    if (card.dataset.kind === 'meta' && (!edits.title || !edits.description)) {
+      toast('Add a title and a description', 'Both are needed before this can go live.', 'err');
+      return;
+    }
     btn.disabled = true;
     try {
-      await api(`/api/approvals/${id}/approve`, { method: 'POST', body: { edits, approved_by: 'agency admin (browser)' } });
-      toast('Approved & published', 'Change is live on WordPress.');
+      await api(`/api/approvals/${id}/approve`, { method: 'POST', body: { edits } });
+      toast('Published', 'The change is live on WordPress.');
       onDone?.();
     } catch (err) { toast('Publish failed', err.message, 'err'); btn.disabled = false; }
   });
   card.querySelector('[data-act="reject"]').addEventListener('click', () => {
     const { dlg, close } = openDialog({
       title: 'Reject this draft?',
-      desc: 'The rejection and your reason go into the agent log — that honesty is why clients stay.',
-      body: `<label class="label">Reason</label><textarea class="textarea" id="rejReason" placeholder="e.g. wrong city name — fix and redraft"></textarea>`,
+      desc: 'Your reason goes into the agent log, so the next draft can do better.',
+      body: `<label class="label" for="rejReason">Reason</label><textarea class="textarea" id="rejReason" placeholder="For example: wrong city name, fix and redraft"></textarea>`,
       footer: `<button class="btn btn-outline" data-a="no">Cancel</button><button class="btn btn-destructive" data-a="yes">Reject draft</button>`,
     });
     $('[data-a="no"]', dlg).addEventListener('click', close);
@@ -706,7 +764,7 @@ async function renderApprovalsTab(body, id) {
       `<button class="btn btn-primary btn-sm" onclick="triggerRun('${id}','full')">${icon('play')}Run weekly cycle</button>`);
     return;
   }
-  body.innerHTML = approvals.map((a) => approvalCard(a)).join('');
+  body.innerHTML = `<div class="stack">${approvals.map((a) => approvalCard(a)).join('')}</div>`;
   $$('.approval-card', body).forEach((card) => wireApprovalCard(card, () => render()));
 }
 /* ---------- Agent log tab ---------- */
@@ -714,8 +772,8 @@ function logRow(l, showClient = false) {
   return `<tr>
     <td style="white-space:nowrap" class="text-muted">${when(l.created_at)}</td>
     <td>${agentBadge(l.agent)}${showClient ? `<div class="cell-sub">${esc(l.client_name ?? '')}</div>` : ''}</td>
-    <td>${esc(l.action)}</td>
-    <td class="text-muted" style="max-width:22rem"><span class="mono" style="font-size:.75rem">${l.before_val ? esc(l.before_val) + ' → ' : ''}${esc(l.after_val ?? '')}</span></td>
+    <td style="min-width:14rem">${esc(l.action)}</td>
+    <td class="text-muted" style="max-width:22rem;min-width:12rem"><span class="mono" style="font-size:.75rem">${l.before_val ? esc(l.before_val) + ' → ' : ''}${esc(l.after_val ?? '')}</span></td>
     <td class="tabular text-muted">${l.cost_paise ? inr(l.cost_paise) : ''}</td>
     <td>${logBadge(l.status)}</td>
   </tr>`;
@@ -810,9 +868,9 @@ async function renderVoiceTab(body, id) {
         <div class="hint"><span id="vcCount">0</span> / 4000 characters. Clients don't see this prompt in their portal.</div>
       </div>
     </div>
-    <div class="grid-2">
+    <div class="grid-main">
       <div class="card">
-        <div class="card-header"><div class="card-title">Brand voice — v${active?.version ?? 0}</div>
+        <div class="card-header"><div class="card-title">Brand voice, version ${active?.version ?? 0}</div>
         <div class="card-desc">Saving makes a new version. Future runs use it; past runs keep the version they used. One item per line in the lists.</div></div>
         <div class="card-content" style="display:grid;gap:.75rem">
           <div><label class="label" for="vc_business">Business and what it does</label><input class="input" id="vc_business" value="${esc(card.business ?? '')}"></div>
@@ -928,20 +986,20 @@ async function renderGlobalApprovals(el) {
   setCrumb([{ label: 'Operations' }, { label: 'Approvals queue' }]);
   await loadClients();
   const { approvals } = await api('/api/approvals?status=pending');
-  el.insertAdjacentHTML('beforeend', `<div class="page-head"><div><div class="page-title">Approvals queue</div>
-    <div class="page-desc">Every client's drafts in one screen. Nothing is live until you approve it here.</div></div></div>`);
-  el.insertAdjacentHTML('beforeend', approvals.length
-    ? approvals.map((a) => approvalCard(a, { showClient: true })).join('')
-    : emptyState('clipboard', 'Queue is clear', 'No drafts waiting across any client. Trigger a weekly cycle from the command menu (Ctrl+K).'));
-  $$('.approval-card', el).forEach((card) => wireApprovalCard(card, () => { state.clientsLoaded = false; render(); }));
+  el.innerHTML = `<div class="page-head"><div><div class="page-title">Approvals queue</div>
+    <div class="page-desc">${approvals.length ? `${approvals.length} draft${approvals.length === 1 ? '' : 's'} waiting across your clients.` : 'Drafts from every client land here.'} Nothing goes live until you approve it.</div></div></div>
+    ${approvals.length
+      ? `<div class="stack">${approvals.map((a) => approvalCard(a, { showClient: true })).join('')}</div>`
+      : emptyState('clipboard', 'Queue is clear', 'No drafts are waiting. New ones arrive after each Monday and Wednesday run, or when you start a run from a client page.')}`;
+  $$('.approval-card', el).forEach((card) => wireApprovalCard(card, () => { state.clientsLoaded = false; render(); renderPendingCount(); }));
 }
 
 async function renderGlobalRuns(el) {
   el.innerHTML = skRows(4);
   setCrumb([{ label: 'Operations' }, { label: 'Runs' }]);
   const { runs } = await api('/api/runs');
-  el.innerHTML += `<div class="page-head"><div><div class="page-title">Runs</div>
-    <div class="page-desc">One step per queue message, every step logged — cron Monday/Wednesday/Friday plus manual runs.</div></div></div>
+  el.innerHTML = `<div class="page-head"><div><div class="page-title">Runs</div>
+    <div class="page-desc">Every scheduled and manual run, step by step. Scheduled runs happen on Monday, Wednesday and Friday.</div></div></div>
     <div class="card"><div class="table-wrap" style="border:0;border-radius:0">
     <table class="table"><thead><tr><th>Client</th><th>Run</th><th>Type</th><th>Status</th><th>AI cost</th><th>Triggered</th><th>Started</th><th></th></tr></thead>
     <tbody>${runs.map((r) => `<tr>
@@ -973,37 +1031,37 @@ async function renderGlobalLog(el) {
   el.innerHTML = skRows(5);
   setCrumb([{ label: 'Operations' }, { label: 'Agent log' }]);
   const { logs } = await api('/api/logs?limit=150');
-  el.innerHTML += `<div class="page-head"><div><div class="page-title">Agent log</div>
-    <div class="page-desc">The trust — what every agent did, what it cost, who approved it. Keep 12 months; export on cancellation.</div></div></div>
+  el.innerHTML = `<div class="page-head"><div><div class="page-title">Agent log</div>
+    <div class="page-desc">What every agent did, what it cost and who approved it.</div></div></div>
     <div class="card"><div class="table-wrap" style="border:0;border-radius:0">
-    <table class="table"><thead><tr><th>When</th><th>Client</th><th>Agent</th><th>Action</th><th>Before → After</th><th>Cost</th><th>Status</th></tr></thead>
-    <tbody>${logs.map((l) => logRow(l, true)).join('') || `<tr><td colspan="7">${emptyState('activity', 'No log entries yet', 'Run an agent cycle and every step will land here.')}</td></tr>`}</tbody></table></div></div>`;
+    <table class="table"><thead><tr><th>When</th><th>Agent and client</th><th>Action</th><th>Before → After</th><th>Cost</th><th>Status</th></tr></thead>
+    <tbody>${logs.map((l) => logRow(l, true)).join('') || `<tr><td colspan="6">${emptyState('activity', 'No log entries yet', 'Run an agent cycle and every step will land here.')}</td></tr>`}</tbody></table></div></div>`;
 }
 
 async function renderBilling(el) {
   el.innerHTML = skRows(2);
   setCrumb([{ label: 'Business' }, { label: 'Billing' }]);
   const b = await api('/api/billing');
-  el.innerHTML += `
+  el.innerHTML = `
     <div class="page-head"><div><div class="page-title">Billing</div>
-      <div class="page-desc">Razorpay Subscriptions — one Plan per tier, one Subscription per client. Billing state mirrors webhooks; it is never hand-edited.</div></div></div>
+      <div class="page-desc">One Razorpay subscription per client. What you see here comes straight from Razorpay.</div></div></div>
     <div class="grid-2">
-      <div class="card"><div class="card-header"><div class="card-title">Subscriptions</div><div class="card-desc">${b.subscriptions.length} linked · Plans & hosted checkout arrive in weeks 5–6</div></div>
+      <div class="card"><div class="card-header"><div class="card-title">Subscriptions</div><div class="card-desc">${b.subscriptions.length} linked to Razorpay</div></div>
         <div class="card-content" style="padding-top:0">
           ${b.subscriptions.map((s) => `<div class="artifact-link" style="cursor:default">${icon('creditcard')}<span>${esc(s.client_name)}</span><span class="cmdk-hint mono">${esc(s.razorpay_subscription_id)} · ${esc(s.status)}${s.next_charge_at ? ' · next ' + day(s.next_charge_at) : ''}</span></div>`).join('') || `<p class="hint">No subscriptions yet.</p>`}
         </div></div>
-      <div class="card"><div class="card-header"><div class="card-title">Invoices</div><div class="card-desc">Linked from payment.captured webhooks · GST invoices come from Razorpay</div></div>
+      <div class="card"><div class="card-header"><div class="card-title">Invoices</div><div class="card-desc">Payments Razorpay reports back. GST invoices come from Razorpay.</div></div>
         <div class="card-content" style="padding-top:0">
           ${b.invoices.map((i) => `<div class="artifact-link" style="cursor:default">${icon('filetext')}<span>${esc(i.client_name)}</span><span class="cmdk-hint tabular">${inr(i.amount)} · ${esc(i.razorpay_payment_id)} · ${day(i.created_at)}</span></div>`).join('') || `<p class="hint">No invoices yet.</p>`}
         </div></div>
     </div>
-    <div class="alert" style="margin-top:1rem"><div class="alert-title">Webhook endpoint</div><div class="alert-desc mono">POST https://seo.weexalate.com/api/webhooks/razorpay — set this URL + the RAZORPAY_WEBHOOK_SECRET in the Razorpay dashboard.</div></div>`;
+    <div class="alert" style="margin-top:1rem"><div class="alert-title">Webhook endpoint</div><div class="alert-desc">In the Razorpay dashboard, add this webhook address with your webhook secret: <span class="mono">${esc(location.origin)}/api/webhooks/razorpay</span></div></div>`;
 }
 function renderOnboarding(el) {
   setCrumb([{ label: 'Clients' }, { label: 'Connect a client' }]);
   el.innerHTML = `
     <div class="page-head"><div><div class="page-title">Connect a client site</div>
-      <div class="page-desc">No main passwords, ever. Scoped, revocable, encrypted — same rule as your Client Access Tracker.</div></div></div>
+      <div class="page-desc">Use a separate Editor login with an application password. It is stored encrypted and you can revoke it any time.</div></div></div>
     <div class="grid-2">
       <div class="card"><div class="card-header"><div class="card-title">Site connection</div><div class="card-desc">The app password is encrypted (AES-GCM) and never shown again.</div></div>
         <div class="card-content">
@@ -1069,7 +1127,7 @@ function changeRows(list, { undo = false } = {}) {
       <td>${x.kind === 'meta'
         ? `<div class="hint">Before: ${esc(x.before?.title ?? '—')}</div><div>${esc(x.after?.title ?? '')}</div>`
         : esc(x.after?.title ?? x.post_title)}</td>
-      <td>${statusBadge(x.status)}${x.applied_by === 'auto-apply' ? ' <span class="badge outline">auto</span>' : ''}</td>
+      <td>${statusBadge(x.status)}${x.applied_by === 'auto-apply' ? ' <span class="badge outline">Auto</span>' : ''}</td>
       <td style="font-size:.8rem">${impactCell(x.impact)}</td>
       ${undo ? `<td>${x.can_undo ? `<button class="btn btn-ghost btn-sm" data-undo="${esc(x.id)}">Undo</button>` : ''}</td>` : ''}
     </tr>`).join('')}</tbody></table></div>`;
@@ -1126,7 +1184,7 @@ async function renderAutomationTab(body, id) {
         </div></div>
     </div>
     <div class="card" style="margin-top:1rem"><div class="card-header"><div class="card-title">Monthly goals</div><div class="card-desc">Shown to the client as progress bars. Leave blank for no goal.</div></div>
-      <div class="card-content"><div class="grid-2" style="gap:.75rem;grid-template-columns:repeat(3,1fr)">
+      <div class="card-content"><div class="grid-3" style="gap:.75rem">
         ${num('goal_monthly_clicks', 'Search clicks per 28 days')}${num('goal_monthly_sessions', 'Website visits per 28 days')}${num('goal_monthly_key_events', 'Leads and key actions per 28 days')}
       </div>${goalBars(g.goals)}</div></div>
     ${ro ? '' : `<div style="margin-top:1rem"><button class="btn btn-primary btn-sm" id="saveAuto">${icon('check')}Save automation settings</button></div>`}`;
@@ -1379,7 +1437,7 @@ async function renderPortal(el, previewId) {
 }
 
 /* ---------- init ---------- */
-window.addEventListener('hashchange', render);
+window.addEventListener('hashchange', () => { window.scrollTo(0, 0); render(); });
 window.go = go;                    // inline onclick handlers resolve on window
 window.triggerRun = triggerRun;
 $('#menuBtn').innerHTML = icon('menu');
