@@ -2,12 +2,24 @@ import { app } from '../../src/index';
 import { makeD1, makeLockNs } from './d1';
 import type { Env } from '../../src/types';
 
+/** Tiny in-memory R2 stand-in (put/get only). */
+export function memR2() {
+  const m = new Map<string, Uint8Array | string>();
+  return {
+    async put(k: string, v: Uint8Array | string) { m.set(k, v); },
+    async get(k: string) { const v = m.get(k); return v === undefined ? null : { body: v }; },
+  };
+}
+
 export const MASTER = 'master-test-token-0123456789';
 
 export function makeEnv(extra: Partial<Env> = {}): Env {
   return {
     DB: makeD1(), SITE_LOCK: makeLockNs(), ADMIN_TOKEN: MASTER, ENCRYPTION_KEY: 'test-encryption-key',
-    DEMO_MODE: '1', AI_MOCK: '1', ...extra,
+    DEMO_MODE: '1', AI_MOCK: '1',
+    JOBS: { sent: [] as unknown[], async send(m: unknown) { (this.sent as unknown[]).push(m); } },
+    REPORTS: memR2(),
+    ...extra,
   } as unknown as Env;
 }
 

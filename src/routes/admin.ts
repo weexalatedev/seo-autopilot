@@ -11,6 +11,9 @@ import type { AppEnv } from '../auth';
 import { probeSite } from '../wp';
 import { bootstrap } from '../seed';
 import { monthlySpendPaise } from '../caps';
+import { billingRequired } from '../billing';
+import { normalizeGa4PropertyId } from '../ga4';
+import { analyticsSummary, refreshAnalytics } from '../analytics';
 
 export const adminRoutes = new Hono<AppEnv>();
 
@@ -77,6 +80,9 @@ adminRoutes.post('/api/clients', async (c) => {
     return c.json({ error: 'name, wp_url, wp_username and wp_app_password are required' }, 400);
   }
   if (!c.env.ENCRYPTION_KEY) return c.json({ error: 'ENCRYPTION_KEY is not configured' }, 503);
+  if (b.ga4_property_id && !normalizeGa4PropertyId(b.ga4_property_id)) {
+    return c.json({ error: 'GA4 property id must be the numeric id, e.g. 123456789' }, 400);
+  }
   const slug = b.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
   if (await one(c.env.DB, 'SELECT id FROM clients WHERE slug = ?1', slug)) {
     return c.json({ error: `slug '${slug}' already exists` }, 409);
@@ -85,14 +91,14 @@ adminRoutes.post('/api/clients', async (c) => {
   const clientId = newId('cli');
   await insert(c.env.DB, 'clients', {
     id: clientId, name: b.name, slug, plan: b.plan ?? 'growth', status: 'active',
-    monthly_fee: b.monthly_fee ?? 1499900, ai_cap_monthly: b.ai_cap_monthly ?? 180000,
+    monthly_fee: b.monthly_fee ?? (billingRequired(c.env) ? 1499900 : 0), ai_cap_monthly: b.ai_cap_monthly ?? 180000,
     ai_cap_daily: b.ai_cap_daily ?? 12000, kill_switch: 0,
     contact_name: b.contact_name ?? null, contact_email: b.contact_email ?? null, created_at: nowIso(),
   });
   await insert(c.env.DB, 'sites', {
     id: newId('site'), client_id: clientId, wp_url: b.wp_url, wp_username: b.wp_username,
     wp_app_password_enc: await encryptSecret(b.wp_app_password, c.env.ENCRYPTION_KEY),
-    gsc_property_id: b.gsc_property_id ?? null, ga4_property_id: b.ga4_property_id ?? null,
+    gsc_property_id: b.gsc_property_id?.trim() || null, ga4_property_id: normalizeGa4PropertyId(b.ga4_property_id) ?? null,
     rank_math: 1, health: probe.ok ? 'ok' : 'error', last_wp_ok_at: probe.ok ? nowIso() : null,
     created_at: nowIso(),
   });
@@ -117,7 +123,7 @@ adminRoutes.get('/api/clients/:id', async (c) => {
   if (!client) return c.json({ error: 'not found' }, 404);
   const site = await one<any>(
     c.env.DB,
-    'SELECT id, wp_url, wp_username, gsc_property_id, ga4_property_id, rank_math, health, last_wp_ok_at, created_at FROM sites WHERE client_id = ?1',
+    'SELECT id, wp_url, wp_username, gsc_property_id, ga4_property_id, rank_math, health, last_wp_ok_at, created_at, (wp_app_password_enc IS NOT NULL) AS has_app_password FROM sites WHERE client_id = ?1',
     id
   );
   const voice = await one<any>(
@@ -131,8 +137,9 @@ adminRoutes.get('/api/clients/:id', async (c) => {
     `SELECT
        (SELECT COUNT(*) FROM approvals WHERE client_id = ?1 AND status = 'pending') AS pending,
        (SELECT COUNT(*) FROM runs WHERE client_id = ?1) AS runs,
-       (SELECT COUNT(*) FROM agent_logs WHERE client_id = ?1) AS logs`
-  , id, id);
+       (SELECT COUNT(*) FROM agent_logs WHERE client_id = ?1) AS logs`,
+    id
+  );
   const baseline = await one<any>(
     c.env.DB, "SELECT * FROM gsc_snapshots WHERE client_id = ?1 AND kind = 'baseline' ORDER BY period_end DESC LIMIT 1", id
   );
@@ -218,4 +225,82 @@ adminRoutes.get('/api/clients/:id/snapshots', async (c) => {
     id
   );
   return c.json({ snapshots: rows });
+});
+
+/** Edit the connected site: WordPress address, login, app password (stored encrypted) and Google ids.
+ * Changing the WordPress address, user or password re-checks the connection. */
+adminRoutes.patch('/api/clients/:id/site', async (c) => {
+  const id = c.req.param('id');
+  const site = await one<any>(c.env.DB, 'SELECT * FROM sites WHERE client_id = ?1', id);
+  if (!site) return c.json({ error: 'no site connected' }, 404);
+  const b = await c.req.json<{
+    wp_url?: string; wp_username?: string; wp_app_password?: string;
+    gsc_property_id?: string | null; ga4_property_id?: string | null;
+  }>().catch(() => null);
+  if (!b) return c.json({ error: 'JSON body required' }, 400);
+
+  const next = { wp_url: site.wp_url as string, wp_username: site.wp_username as string, enc: site.wp_app_password_enc as string | null };
+  let wpChanged = false;
+  if (typeof b.wp_url === 'string' && b.wp_url.trim() && b.wp_url.trim() !== site.wp_url) {
+    let u: URL;
+    try { u = new URL(b.wp_url.trim()); } catch { return c.json({ error: 'wp_url must be a full address, e.g. https://example.com' }, 400); }
+    if (u.protocol !== 'https:') return c.json({ error: 'wp_url must start with https://' }, 400);
+    next.wp_url = u.origin;
+    wpChanged = true;
+  }
+  if (typeof b.wp_username === 'string' && b.wp_username.trim() && b.wp_username.trim() !== site.wp_username) {
+    next.wp_username = b.wp_username.trim();
+    wpChanged = true;
+  }
+  let plainPassword: string | null = null;
+  if (typeof b.wp_app_password === 'string' && b.wp_app_password.trim()) {
+    if (!c.env.ENCRYPTION_KEY) return c.json({ error: 'ENCRYPTION_KEY is not configured' }, 503);
+    plainPassword = b.wp_app_password.trim();
+    next.enc = await encryptSecret(plainPassword, c.env.ENCRYPTION_KEY);
+    wpChanged = true;
+  }
+  let gsc = site.gsc_property_id as string | null;
+  if (b.gsc_property_id !== undefined) gsc = (b.gsc_property_id ?? '').trim() || null;
+  let ga4 = site.ga4_property_id as string | null;
+  if (b.ga4_property_id !== undefined) {
+    const raw = (b.ga4_property_id ?? '').trim();
+    if (raw && !normalizeGa4PropertyId(raw)) return c.json({ error: 'GA4 property id must be the numeric id, e.g. 123456789' }, 400);
+    ga4 = raw ? normalizeGa4PropertyId(raw) : null;
+  }
+
+  let probe: { ok: boolean; detail: string } | null = null;
+  if (wpChanged) {
+    if (!plainPassword) {
+      if (!c.env.ENCRYPTION_KEY || !next.enc) return c.json({ error: 'send wp_app_password too when changing the site address or user' }, 400);
+      const { decryptSecret } = await import('../crypto');
+      plainPassword = await decryptSecret(next.enc, c.env.ENCRYPTION_KEY);
+    }
+    probe = await probeSite(c.env, { url: next.wp_url, username: next.wp_username, appPassword: plainPassword });
+  }
+  await exec(
+    c.env.DB,
+    `UPDATE sites SET wp_url = ?2, wp_username = ?3, wp_app_password_enc = ?4, gsc_property_id = ?5, ga4_property_id = ?6,
+            health = ?7, last_wp_ok_at = ?8 WHERE id = ?1`,
+    site.id, next.wp_url, next.wp_username, next.enc, gsc, ga4,
+    probe ? (probe.ok ? 'ok' : 'error') : site.health,
+    probe?.ok ? nowIso() : site.last_wp_ok_at
+  );
+  await insert(c.env.DB, 'agent_logs', {
+    id: newId('log'), client_id: id, run_id: null, agent: 'you',
+    action: 'Site connection settings updated', before_val: null,
+    after_val: [wpChanged ? 'WordPress login' : null, b.gsc_property_id !== undefined ? 'Search Console' : null, b.ga4_property_id !== undefined ? 'GA4' : null].filter(Boolean).join(', ') || 'no change',
+    cost_paise: 0, status: 'done', created_at: nowIso(),
+  });
+  return c.json({ ok: true, probe });
+});
+
+/** Pull fresh Search Console + GA4 numbers now (the Friday report does this automatically). */
+adminRoutes.post('/api/clients/:id/analytics/refresh', async (c) => {
+  const id = c.req.param('id');
+  if (!(await one(c.env.DB, 'SELECT id FROM clients WHERE id = ?1', id))) return c.json({ error: 'not found' }, 404);
+  return c.json({ ok: true, ...(await refreshAnalytics(c.env, id)) });
+});
+
+adminRoutes.get('/api/clients/:id/analytics', async (c) => {
+  return c.json(await analyticsSummary(c.env, c.req.param('id')));
 });

@@ -19,6 +19,7 @@ import { runReporter } from './agents/reporter';
 import { withSiteLock, RunBusyError } from './do';
 import { CapExceededError, KillSwitchError } from './caps';
 import type { WpPage } from './wp';
+import { billingBlock } from './billing';
 
 const LOCK_MAX_WAIT = 10;
 
@@ -32,6 +33,8 @@ export async function startRun(env: Env, opts: { clientId: string; type: RunType
   if (client.status !== 'active') throw new Error('client is not active');
   const site = await one<{ id: string }>(env.DB, 'SELECT id FROM sites WHERE client_id = ?1', opts.clientId);
   if (!site) throw new Error('client has no connected site yet');
+  const billing = await billingBlock(env, opts.clientId);
+  if (billing) throw new Error(billing);
   const runId = newId('run');
   await exec(
     env.DB,

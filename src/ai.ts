@@ -16,17 +16,17 @@ import type { Env } from './types';
 export type AiTask = 'meta' | 'strategy' | 'outline' | 'content_fill' | 'report';
 
 const TASK_MODEL: Record<AiTask, string> = {
-  meta: 'claude-3-5-haiku-latest',
-  strategy: 'claude-sonnet-4-5',
-  outline: 'claude-sonnet-4-5',
-  content_fill: 'claude-3-5-haiku-latest',
-  report: 'claude-3-5-haiku-latest',
+  meta: 'claude-haiku-5-5',
+  strategy: 'claude-sonnet-5-5',
+  outline: 'claude-sonnet-5-5',
+  content_fill: 'claude-haiku-5-5',
+  report: 'claude-haiku-5-5',
 };
 
 /** Rough upper-bound cost per call, for the cap pre-check (paise). */
 const ESTIMATE_PAISE: Record<string, number> = {
-  'claude-3-5-haiku-latest': 200,
-  'claude-sonnet-4-5': 1500,
+  'claude-haiku-5-5': 30,
+  'claude-sonnet-5-5': 1000,
   'deepseek/deepseek-chat': 60,
   mock: 0,
 };
@@ -48,11 +48,21 @@ async function callAnthropic(env: Env, model: string, system: string, user: stri
   const res = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'x-api-key': env.ANTHROPIC_API_KEY ?? '', 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-    body: JSON.stringify({ model, max_tokens: maxTokens, temperature: 0.2, system, messages: [{ role: 'user', content: user }] }),
+    // Current Claude models think adaptively and reject a custom temperature. Effort keeps the
+    // thinking short for these structured tasks; the extra max_tokens leaves room for it.
+    body: JSON.stringify({
+      model,
+      max_tokens: maxTokens + 4000,
+      output_config: { effort: model.includes('haiku') ? 'low' : 'medium' },
+      system,
+      messages: [{ role: 'user', content: user }],
+    }),
   });
   if (!res.ok) throw new AiError(`anthropic ${res.status}: ${(await res.text()).slice(0, 300)}`);
   const body = await res.json<any>();
-  const text = (body.content ?? []).map((c: any) => c.text ?? '').join('');
+  if (body.stop_reason === 'refusal') throw new AiError('anthropic declined the request');
+  if (body.stop_reason === 'max_tokens') throw new AiError('anthropic reply was cut off (max_tokens)');
+  const text = (body.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text ?? '').join('');
   if (!text) throw new AiError('anthropic returned empty content');
   return { text, tokensIn: body.usage?.input_tokens ?? 0, tokensOut: body.usage?.output_tokens ?? 0 };
 }

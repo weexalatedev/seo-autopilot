@@ -1,4 +1,5 @@
-// Google Search Console via a service account (share access, never passwords).
+// Google Search Console (and the shared Google service-account login used by GA4 too).
+// Access is shared to the service account's email, never passwords.
 // Env.GSC_SERVICE_ACCOUNT_JSON holds the full service-account key JSON.
 // Unconfigured → callers degrade gracefully (baseline stays "pending").
 
@@ -36,14 +37,28 @@ export function b64urlEncodeString(s: string): string {
   return b64url(new TextEncoder().encode(s));
 }
 
-async function accessToken(env: Env): Promise<string | null> {
+const tokenCache = new Map<string, { token: string; until: number }>();
+
+export const GSC_SCOPE = 'https://www.googleapis.com/auth/webmasters.readonly';
+export const GA4_SCOPE = 'https://www.googleapis.com/auth/analytics.readonly';
+
+/** True when a Google service-account key is configured (used for both Search Console and GA4). */
+export function googleConfigured(env: Env): boolean {
+  return parseConfig(env) !== null;
+}
+
+/** Service-account access token for one read-only scope; cached for 50 minutes per isolate. */
+export async function googleAccessToken(env: Env, scope: string): Promise<string | null> {
   const cfg = parseConfig(env);
   if (!cfg) return null;
+  const cacheKey = `${cfg.clientEmail}|${scope}`;
+  const hit = tokenCache.get(cacheKey);
+  if (hit && hit.until > Date.now()) return hit.token;
   const now = Math.floor(Date.now() / 1000);
   const header = b64urlEncodeString(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
   const claims = b64urlEncodeString(JSON.stringify({
     iss: cfg.clientEmail,
-    scope: 'https://www.googleapis.com/auth/webmasters.readonly',
+    scope,
     aud: 'https://oauth2.googleapis.com/token',
     exp: now + 3600,
     iat: now,
@@ -65,10 +80,14 @@ async function accessToken(env: Env): Promise<string | null> {
       assertion,
     }),
   });
-  if (!res.ok) throw new Error(`GSC token exchange failed: ${res.status}`);
+  if (!res.ok) throw new Error(`Google token exchange failed: ${res.status}`);
   const body = await res.json<any>();
-  return body.access_token ?? null;
+  const token: string | null = body.access_token ?? null;
+  if (token) tokenCache.set(cacheKey, { token, until: Date.now() + 50 * 60_000 });
+  return token;
 }
+
+const accessToken = (env: Env) => googleAccessToken(env, GSC_SCOPE);
 
 export interface GscTotals { clicks: number; impressions: number; ctr: number; avg_position: number }
 

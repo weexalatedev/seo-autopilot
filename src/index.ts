@@ -8,6 +8,7 @@ import { adminRoutes } from './routes/admin';
 import { workRoutes } from './routes/work';
 import { authRoutes } from './routes/auth';
 import { userRoutes } from './routes/users';
+import { portalRoutes } from './routes/portal';
 import { authGate } from './routes/mw';
 import type { AppEnv } from './auth';
 import { queueBatch } from './queue';
@@ -29,6 +30,7 @@ app.get('/api/health', async (c) => {
 
 app.route('/', authRoutes);  // login, logout, me, password
 app.route('/', userRoutes);  // team + client logins (agency admin)
+app.route('/', portalRoutes); // client portal (own client only)
 app.route('/', adminRoutes); // clients, sites, voice, snapshots
 app.route('/', workRoutes);  // runs/approvals/log + Razorpay webhook
 

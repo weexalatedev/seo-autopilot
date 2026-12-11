@@ -2,6 +2,8 @@
 // and the Razorpay webhook (signature-verified, never hand-edited billing state).
 
 import { Hono } from 'hono';
+import { billingRequired } from '../billing';
+import { reportPdfResponse } from '../reports';
 import type { Env, RunType } from '../types';
 import { ensureSchema } from '../schema';
 import { exec, insert, many, nowIso, one } from '../db';
@@ -103,6 +105,12 @@ workRoutes.get('/api/artifacts/:id', async (c) => {
   const row = await one<any>(c.env.DB, 'SELECT * FROM artifacts WHERE id = ?1', c.req.param('id'));
   if (!row) return c.json({ error: 'not found' }, 404);
   return c.json(row);
+});
+
+/** Download a weekly report's PDF (agency side). */
+workRoutes.get('/api/artifacts/:id/pdf', async (c) => {
+  const row = await one<{ client_id: string; type: string; content: string }>(c.env.DB, 'SELECT client_id, type, content FROM artifacts WHERE id = ?1', c.req.param('id'));
+  return reportPdfResponse(c.env, row);
 });
 
 /** Razorpay Subscriptions webhook (§08). Signature verified with HMAC-SHA256.
@@ -213,5 +221,5 @@ workRoutes.get('/api/billing', async (c) => {
        FROM invoices i JOIN clients cl ON cl.id = i.client_id
       ORDER BY i.created_at DESC LIMIT 50`
   );
-  return c.json({ subscriptions: subs, invoices });
+  return c.json({ billing_required: billingRequired(c.env), subscriptions: subs, invoices });
 });
