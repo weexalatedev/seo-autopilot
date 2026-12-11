@@ -132,3 +132,24 @@ export async function fetchGsc28(env: Env, propertyId: string, endDateIso?: stri
     avg_position: rows.length ? rows.reduce((a, r) => a + (r.position ?? 0), 0) / rows.length : 0,
   };
 }
+
+/** Search Console totals for one page URL between two dates (inclusive); null when unconfigured. */
+export async function fetchGscPage(env: Env, propertyId: string, pageUrl: string, start: string, end: string): Promise<GscTotals | null> {
+  const token = await accessToken(env);
+  if (!token) return null;
+  const url = `https://searchconsole.googleapis.com/webmasters/v3/sites/${encodeURIComponent(propertyId)}/searchAnalytics/query`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      startDate: start, endDate: end, dimensions: ['page'], rowLimit: 1,
+      dimensionFilterGroups: [{ filters: [{ dimension: 'page', operator: 'equals', expression: pageUrl }] }],
+    }),
+  });
+  if (!res.ok) throw new Error(`GSC page query failed: ${res.status}`);
+  const r = (await res.json<any>()).rows?.[0];
+  return {
+    clicks: Math.round(r?.clicks ?? 0), impressions: Math.round(r?.impressions ?? 0),
+    ctr: r?.ctr ?? 0, avg_position: r?.position ?? 0,
+  };
+}

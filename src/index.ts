@@ -9,6 +9,7 @@ import { workRoutes } from './routes/work';
 import { authRoutes } from './routes/auth';
 import { userRoutes } from './routes/users';
 import { portalRoutes } from './routes/portal';
+import { automationRoutes } from './routes/automation';
 import { authGate } from './routes/mw';
 import type { AppEnv } from './auth';
 import { queueBatch } from './queue';
@@ -32,6 +33,7 @@ app.route('/', authRoutes);  // login, logout, me, password
 app.route('/', userRoutes);  // team + client logins (agency admin)
 app.route('/', portalRoutes); // client portal (own client only)
 app.route('/', adminRoutes); // clients, sites, voice, snapshots
+app.route('/', automationRoutes); // change log, alerts, roundups, goals
 app.route('/', workRoutes);  // runs/approvals/log + Razorpay webhook
 
 // Admin UI (generated into src/ui-assets.ts from ./public)

@@ -20,6 +20,10 @@ import { withSiteLock, RunBusyError } from './do';
 import { CapExceededError, KillSwitchError } from './caps';
 import type { WpPage } from './wp';
 import { billingBlock } from './billing';
+import { autoApplyRun, modeFor } from './automation';
+import { checkAlerts, raiseAlert } from './alerts';
+import { measureImpacts } from './impacts';
+import { generateRoundup } from './roundup';
 
 const LOCK_MAX_WAIT = 10;
 
@@ -112,20 +116,43 @@ async function runStep(env: Env, msg: JobMessage): Promise<JobMessage['kind'] | 
       detail = `map=${r.mapCount} calendar=${r.calendarCount}`;
       next = 'meta';
     } else if (msg.kind === 'meta') {
-      const audit = await auditForRun(env, msg.runId, ctx);
-      const links = audit.pages.map((p) => ({ url: p.link, anchor: p.title }));
-      const r = await runMetaAgent(ctx, audit.pages, audit.issues, links);
-      ai = r.ai;
-      detail = `drafted=${r.drafted} needsInfo=${r.needsInfo} skipped=${r.skippedExisting}`;
+      if ((await modeFor(env, msg.clientId, 'meta')) === 'off') {
+        detail = 'skipped: title and description changes are switched off for this client';
+      } else {
+        const audit = await auditForRun(env, msg.runId, ctx);
+        const links = audit.pages.map((p) => ({ url: p.link, anchor: p.title }));
+        const r = await runMetaAgent(ctx, audit.pages, audit.issues, links);
+        ai = r.ai;
+        detail = `drafted=${r.drafted} needsInfo=${r.needsInfo} skipped=${r.skippedExisting}`;
+        const auto = await autoApplyRun(env, msg.clientId, msg.runId, 'meta');
+        if (auto.applied || auto.failed || auto.held) detail += ` auto-applied=${auto.applied} failed=${auto.failed} held(protected)=${auto.held}`;
+      }
       next = run?.type === 'full' ? 'report' : null;
     } else if (msg.kind === 'content') {
-      const r = await runContentAgent(ctx);
-      detail = r.draftedTitle ? `drafted: ${r.draftedTitle}` : `skipped: ${r.reason ?? 'nothing to draft'}`;
-      ai = r.ai;
+      if ((await modeFor(env, msg.clientId, 'content')) === 'off') {
+        detail = 'skipped: new posts are switched off for this client';
+      } else {
+        const r = await runContentAgent(ctx);
+        detail = r.draftedTitle ? `drafted: ${r.draftedTitle}` : `skipped: ${r.reason ?? 'nothing to draft'}`;
+        ai = r.ai;
+        const auto = await autoApplyRun(env, msg.clientId, msg.runId, 'content');
+        if (auto.applied || auto.failed) detail += ` auto-published=${auto.applied} failed=${auto.failed}`;
+      }
     } else if (msg.kind === 'report') {
       const r = await runReporter(ctx);
       ai = r.ai;
       detail = r.pdfKey ? `report ${r.pdfKey} · ${r.delta}` : r.delta;
+      // After-report housekeeping; none of it may fail the run.
+      const m = await measureImpacts(env, msg.clientId).catch(() => null);
+      if (m?.measured) detail += ` · results measured for ${m.measured} change(s)`;
+      await checkAlerts(env, msg.clientId, r.pulled).catch(() => undefined);
+      if (run?.type === 'report') {
+        const rd = await generateRoundup(env, msg.clientId).catch(() => null);
+        if (rd) {
+          detail += rd.emailed.length ? ` · roundup emailed to ${rd.emailed.length}` : ' · roundup saved';
+          if (rd.email_error) detail += ' (email failed)';
+        }
+      }
     }
     await finishStep(env, stepId, 'done', { model: ai.model ?? null, tokensIn: ai.tokensIn ?? 0, tokensOut: ai.tokensOut ?? 0, costPaise: ai.costPaise ?? 0, detail });
   } catch (err) {
@@ -168,9 +195,11 @@ async function finishRun(env: Env, runId: string): Promise<void> {
 export async function pauseRun(env: Env, msg: JobMessage, reason: string): Promise<void> {
   await exec(env.DB, "UPDATE runs SET status = 'paused', error = ?2 WHERE id = ?1", msg.runId, reason);
   await logAgent(env, msg.clientId, msg.runId, agentFor(msg.kind), 'Run paused — needs your attention', null, reason, 0, 'paused');
+  await raiseAlert(env, msg.clientId, 'run_failed', 'warning', `The last run paused: ${reason.slice(0, 200)}`).catch(() => undefined);
 }
 
 export async function markRunFailed(env: Env, msg: JobMessage, reason: string): Promise<void> {
   await exec(env.DB, "UPDATE runs SET status = 'failed', error = ?2, finished_at = ?3 WHERE id = ?1", msg.runId, reason, nowIso());
   await logAgent(env, msg.clientId, msg.runId, agentFor(msg.kind), 'Run failed', null, reason, 0, 'alert');
+  await raiseAlert(env, msg.clientId, 'run_failed', 'warning', `The last run failed: ${reason.slice(0, 200)}`).catch(() => undefined);
 }

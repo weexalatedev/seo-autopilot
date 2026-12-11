@@ -16,7 +16,7 @@ function pct(now: number, prior: number): number {
   return Math.round(((now - prior) / prior) * 100);
 }
 
-export async function runReporter(ctx: AgentCtx): Promise<{ pdfKey: string | null; delta: string; ai: AiInfo }> {
+export async function runReporter(ctx: AgentCtx): Promise<{ pdfKey: string | null; delta: string; ai: AiInfo; pulled: Awaited<ReturnType<typeof refreshAnalytics>> | null }> {
   // Pull fresh Search Console + GA4 numbers first (each is skipped quietly when not connected).
   const pulled = await refreshAnalytics(ctx.env, ctx.clientId).catch(() => null);
   const a = await analyticsSummary(ctx.env, ctx.clientId);
@@ -87,6 +87,7 @@ DATA (JSON): ${JSON.stringify({ client: ctx.client.name, delta, ga4 })}`,
     ai.costPaise, 'done'
   );
   return {
+    pulled,
     pdfKey: key, delta: `impressions ${delta.impressionsPct}% · clicks ${delta.clicksPct}%`,
     ai: { model: ai.model, tokensIn: ai.tokensIn, tokensOut: ai.tokensOut, costPaise: ai.costPaise },
   };
