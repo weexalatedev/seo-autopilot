@@ -4,6 +4,8 @@
    dark mode via html.dark. Components are hand-built to match.
    ============================================================ */
 
+*, *::before, *::after { box-sizing: border-box; }
+
 :root {
   --background: hsl(0 0% 100%);
   --foreground: hsl(240 10% 3.9%);
@@ -387,3 +389,6 @@ ol.steps-list li::before { content: counter(step); display: grid; place-items: c
   .main { margin-left: 0; }
   body { background: #fff; }
 }
+
+/* sign-in screen: no sidebar, so the page uses the full width */
+body.auth-screen .main { margin-left: 0; }

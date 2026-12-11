@@ -379,6 +379,7 @@ async function triggerRun(clientId, type) {
 function shellHidden(hidden) {
   $('#sidebar').style.display = hidden ? 'none' : '';
   $('.topbar').style.visibility = hidden ? 'hidden' : '';
+  document.body.classList.toggle('auth-screen', hidden);
 }
 function showLogin(err) {
   const el = $('#content');
@@ -400,7 +401,7 @@ function showLogin(err) {
           <input class="input" id="lgPass" type="password" autocomplete="current-password">
           <div id="tokErr" class="hint" style="color:var(--destructive)">${esc(err ?? '')}</div>
         </div>
-        <div class="card-footer" style="padding-top:1rem;flex-direction:column;gap:.75rem;align-items:stretch">
+        <div class="card-footer" style="padding:1rem 0 0;flex-direction:column;gap:.75rem;align-items:stretch">
           <button class="btn btn-primary" id="lgGo" style="width:100%">Sign in ${icon('chevright')}</button>
           <p class="hint" style="text-align:center;margin:0">New here? <a href="/#request-access">Request access</a></p>
           <details><summary class="hint" style="cursor:pointer">First setup: sign in with the admin token</summary>
