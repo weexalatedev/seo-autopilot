@@ -1,133 +1,122 @@
 # WeExalate SEO Pilot
 
-Done-for-you SEO, run by agents. **Sold as results, not as software.**
-Built on Cloudflare per the blueprint: Workers + Hono · D1 · Queues · Durable Objects · R2 · Cron.
+Done-for-you SEO, run by agents, one WordPress site per client.
+Built on Cloudflare: Workers + Hono · D1 · Queues · Durable Objects · R2 · Cron.
 
-> The full product blueprint is served at /blueprint.html (included in public/).
-> This repo implements the weeks 1-2 MVP scope — connect WP → agents → approvals queue → agent log —
-> plus the architecture skeleton (queues, DO lock, caps, kill switch, Razorpay webhook) that later weeks plug into.
+## What it does
 
-## What's implemented
-
-| Blueprint piece | Where | Status |
+| Area | What you get | Where |
 |---|---|---|
-| 5 agents (Auditor, Strategist, Meta, Content, Reporter) | `src/agents/` | ✅ wired as queue steps |
-| One step per queue message (never a long request) | `src/pipeline.ts`, `src/queue.ts` | ✅ |
-| Per-site run lock (two runs never edit one post) | `src/do.ts` (Durable Object) | ✅ |
-| Cron: Mon 9:00 IST full · Wed content · Fri 17:00 report | `src/cron.ts` | ✅ |
-| D1 schema (12 tables incl. ai_spend ledger + approvals) | `migrations/0001_init.sql` | ✅ |
-| Voice Card, versioned, agency-only edit | `src/agents/common.ts` | ✅ |
-| Strict-JSON agents, retry once, validated (title <60, desc 120–155, no invented prices) | `src/ai.ts`, `src/validate.ts` | ✅ |
-| Model split: Haiku volume, Sonnet thinking; fallback Cline → DeepSeek | `src/ai.ts` | ✅ (+ deterministic mock for dev) |
-| Hard AI caps per client, pause + alert, never overspend | `src/caps.ts` | ✅ |
-| Kill switch per client, one click | `POST /api/clients/:id/kill-switch` | ✅ |
-| Approvals queue: before → after, edit-in-place, approve/reject | `src/routes/work.ts` | ✅ |
-| WP REST + Rank Math meta writes: read-before-write, re-save, verify (never retry blind) | `src/wp.ts` | ✅ |
-| App passwords AES-GCM-encrypted, never shown again, never logged | `src/crypto.ts` | ✅ |
-| GSC via service account (share access, not passwords) | `src/gsc.ts` | ✅ |
-| Weekly client report + PDF into R2 | `src/agents/reporter.ts`, `src/pdf.ts` | ✅ |
-| Razorpay Subscriptions webhook (HMAC-verified) | `POST /api/webhooks/razorpay` | ✅ |
-| Agency admin UI (client portal = weeks 3–4) | `public/` | ✅ |
-
----
-
-In another terminal:
-
-```bash
-ADMIN_TOKEN=local-dev-token npm run smoke
-```
-
-The smoke test seeds a demo pilot client (`demo.wp.local` fixtures + mock AI provider), runs the
-full weekly cycle (audit → strategist → meta drafts → report), approves and publishes a draft, and
-rejects the rest. Open http://127.0.0.1:8787 and sign in with `local-dev-token`.
-
-Local dev defaults (set in `cloudflare.config.ts` when `mode === 'dev'`): `ADMIN_TOKEN=local-dev-token`,
-`ENCRYPTION_KEY=dev-encryption-key`, `DEMO_MODE=1`. No real WordPress site and no AI keys are needed;
-add `ANTHROPIC_API_KEY` (or `CLINE_API_KEY`) locally to exercise real model calls.
+| Agents | Auditor, Strategist, Meta (titles + descriptions), Content (blog drafts), Reporter | `src/agents/` |
+| Weekly rhythm (IST) | Mon 9:00 audit and fixes · Wed 9:00 post draft · Fri 17:00 report, results, alerts, roundup. Each can be switched off per client | `src/cron.ts` |
+| Automation per client | Titles/descriptions and new posts each set to **Off**, **Approve first** (default) or **Auto-apply**. Protected pages always wait for approval | `src/automation.ts`, `src/settings.ts` |
+| Change log + undo | Every applied change with before → after, who applied it, one-click undo | `src/impacts.ts`, `POST /api/approvals/:id/revert` |
+| Change results | 28 days after a title change goes live, the page's Search Console clicks, impressions and position before vs after | `src/impacts.ts` |
+| Alerts | Click drop (your %), WordPress connection broken, Search Console / GA4 unreadable, run failed or paused, approvals waiting too long. One alert per problem; clears itself when fixed | `src/alerts.ts` |
+| Weekly roundup | What changed, what waits, traffic, goals. Saved every Friday; emailed only when email is set up | `src/roundup.ts` |
+| Monthly goals | Clicks, visits and leads targets with progress bars, shown to the client | `src/roundup.ts` |
+| Analytics | Search Console + GA4 (sessions, users, organic sessions, key events) via one service account | `src/gsc.ts`, `src/ga4.ts`, `src/analytics.ts` |
+| SEO plugins | Rank Math (free/Pro) and All in One SEO (free/Pro), detected per site or set by hand | `src/wp.ts` |
+| Logins | Email + password, sessions in D1. Roles: agency admin, agency editor, client owner, client viewer | `src/auth.ts`, `src/routes/` |
+| Client portal | Results, goals, changes, approvals (approve themselves if you allow it), reports, roundups, their own viewers. Never costs | `src/routes/portal.ts`, `public/app.js` |
+| Safety | Per-site run lock, AI spend caps with pause, kill switch, encrypted app passwords, verified WordPress writes | `src/do.ts`, `src/caps.ts`, `src/crypto.ts` |
+| Billing | Off by default (free). Set `BILLING_REQUIRED=1` once Razorpay is set up and runs then need an active subscription | `src/billing.ts` |
 
 ## Quick start (local, no keys needed)
 
 ```bash
 nvm use 24                 # cf requires Node >= 22.18
 npm install
-npm run dev                # cf dev on http://127.0.0.1:8787
+npm run dev                # http://127.0.0.1:8787
 ```
 
-In another terminal:
+In another terminal, on a fresh local database:
 
 ```bash
 ADMIN_TOKEN=local-dev-token npm run smoke
 ```
 
+The smoke test uses demo WordPress fixtures and a mock AI. It runs the full weekly cycle, approves,
+undoes, switches to auto-apply and runs again, checks alerts, roundups and goals, then signs in as a
+client and confirms it can't see agency data. Open http://127.0.0.1:8787 and use the admin token
+`local-dev-token` under "First setup".
+
+`npm test` runs the unit and API tests (no server needed).
+
 ## Deploy to Cloudflare
 
 ```bash
-nvm use 24
-npm install -g cf           # if not installed
-cf auth login               # browser link + one-time code
-npm run deploy              # cf deploy (creates/updates the Worker)
-```
-
-The `SITE_LOCK` Durable Object binds to this same Worker, so the very first deploy has to run
-without it, then once more with it:
-
-```bash
-SEPILOT_FIRST_DEPLOY=1 npm run deploy   # first deploy only: creates the Worker + SiteLock class
+cf auth login
+cf d1 create seo-pilot-db
+cf r2 bucket create seo-pilot-reports
+cf queues create seo-pilot-jobs
+SEPILOT_FIRST_DEPLOY=1 npm run deploy   # first deploy only (creates the SiteLock class)
 npm run deploy                          # every deploy after that
 ```
 
 If `weexalate.com` is not on Cloudflare yet, remove the `domains` entry in `cloudflare.config.ts`
 and use the `*.workers.dev` address until it is.
 
-Provision resources (names match `cloudflare.config.ts`):
+Secrets (never in git):
 
 ```bash
-cf d1 create seo-pilot-db
-cf r2 bucket create seo-pilot-reports
-cf queues create seo-pilot-jobs
+npx wrangler secret put ENCRYPTION_KEY --name weexalate-seo-pilot     # long random string; keep it, it unlocks saved app passwords
+npx wrangler secret put ADMIN_TOKEN --name weexalate-seo-pilot        # long random string; first sign-in only
+npx wrangler secret put CLINE_API_KEY --name weexalate-seo-pilot      # enough on its own
+npx wrangler secret put ANTHROPIC_API_KEY --name weexalate-seo-pilot  # optional; tried first, Cline is the fallback
+npx wrangler secret put GSC_SERVICE_ACCOUNT_JSON --name weexalate-seo-pilot   # optional; Search Console + GA4
+npx wrangler secret put RESEND_API_KEY --name weexalate-seo-pilot     # optional; emails roundups
+npx wrangler secret put ROUNDUP_FROM_EMAIL --name weexalate-seo-pilot # e.g. "SEO Pilot <reports@yourdomain.com>"
+npx wrangler secret put RAZORPAY_WEBHOOK_SECRET --name weexalate-seo-pilot    # later, with billing
 ```
 
-Secrets (production values — never in git):
+Workers plan: password sign-in hashes with PBKDF2 (100k rounds). That can go over the Free plan's
+10 ms CPU limit per request; if sign-in fails with a CPU-limit error, move to Workers Paid ($5/month).
 
-```bash
-npx wrangler secret put ANTHROPIC_API_KEY --name weexalate-seo-pilot
-npx wrangler secret put ENCRYPTION_KEY --name weexalate-seo-pilot      # long random string
-npx wrangler secret put ADMIN_TOKEN --name weexalate-seo-pilot         # your dashboard login token
-npx wrangler secret put RAZORPAY_WEBHOOK_SECRET --name weexalate-seo-pilot
-npx wrangler secret put GSC_SERVICE_ACCOUNT_JSON --name weexalate-seo-pilot   # optional
-npx wrangler secret put CLINE_API_KEY --name weexalate-seo-pilot       # Cline key (api.cline.bot) — enough on its own
-npx wrangler secret put CLINE_MODEL --name weexalate-seo-pilot         # optional, default deepseek/deepseek-chat
-```
+## First sign-in
 
-With only `CLINE_API_KEY` set, every agent call goes to Cline. With both keys set, Anthropic is tried
-first and Cline is the fallback.
+1. Open the app, expand **First setup**, paste `ADMIN_TOKEN`.
+2. **Team & logins → Add login**: create yourself as Agency admin. Note the temporary password.
+3. Sign out, sign in with your email and the temporary password, choose your own.
+4. From then on use your email login. Keep `ADMIN_TOKEN` secret as a break-glass key.
+
+Client logins: open the client → **Client access → Add client login**. Send them the email and the
+temporary password yourself; they choose their own on first sign-in.
 
 ## WordPress side (once per client site)
 
-1. Install Rank Math (free) and finish its setup wizard.
-2. Upload `wordpress/weexalate-seo-pilot-rest-meta.php` to `wp-content/mu-plugins/`. Rank Math's
-   title, description and focus keyword are not visible to the REST API without it, so meta approvals
-   would fail their verification.
-3. Create an Editor user (e.g. `weexalate-seo`) and an Application Password for it
-   (Users → Profile → Application Passwords). Connect the site in the dashboard with that user.
+1. Install **Rank Math** or **All in One SEO** (free versions work).
+2. Rank Math only: upload `wordpress/weexalate-seo-pilot-rest-meta.php` to `wp-content/mu-plugins/`.
+   AIOSEO needs no extra plugin; its REST field is built in.
+3. Create an Editor user and an Application Password for it (Users → Profile → Application Passwords).
+   AIOSEO only: the user also needs AIOSEO's page settings permission (AIOSEO → Access Control). If
+   meta writes fail with a permission error, give that role access there or use an Administrator user.
+4. Connect the site in **Connect a client**, then **Test WP connection**. The SEO plugin is detected then.
 
-Domain: point `seo.weexalate.com` at the Worker (Workers custom domain via dashboard or `cf` DNS
-+ route commands). UI, API and blueprint live on that one hostname.
+## Search Console and GA4
 
-## The one rule that protects everything
+One Google Cloud service account serves both. Put its JSON key in `GSC_SERVICE_ACCOUNT_JSON`.
+For each client:
 
-**Agents create drafts, never live changes.** Every generated change lands in the approvals queue
-with before → after. Approval publishes to WordPress and verifies the write. Rejection is logged
-with your reason. That rule is enforced in code (`src/routes/work.ts`), not in a policy doc.
+- Search Console: add the service account's email as a user on the property; enter the property
+  (`sc-domain:example.com` or `https://example.com/`) in the client's connection settings.
+- GA4: Admin → Property access management → add the same email as **Viewer**; enter the numeric
+  property id (e.g. `123456789`).
 
-## Roadmap (blueprint §11)
+## Automation modes
 
-- **W3–4:** Clerk orgs per client, client read-only portal, hard multi-tenancy tests.
-- **W5–6:** Razorpay Plans + hosted checkout, GA4, failed-payment flow (email → 3-day retry → pause at 7 days).
-- **W7–8:** onboarding polish, sales page, 2 more pilots, then raise the price.
+Client → **Automation**:
 
-> The full product blueprint is served at `/blueprint.html` (included in `public/`).
-> This repo implements the **weeks 1–2 MVP scope** — connect WP → agents → approvals queue →
-> agent log — plus the architecture skeleton (queues, DO lock, caps, kill switch, Razorpay
-> webhook) that the later weeks plug into.
+- **Approve first** (default): drafts wait in the approvals queue.
+- **Auto-apply**: changes go live in the same run, logged with one-click undo in **Changes**.
+  Pages listed as protected still wait. Start with titles on auto and posts on approve.
+- **Off**: that agent step is skipped.
 
+You can also let the client owner approve in their portal, set alert thresholds, roundup emails and
+monthly goals there.
+
+## Billing switch
+
+Billing is off: every client runs free. When Razorpay is ready, set the `RAZORPAY_WEBHOOK_SECRET`
+secret, point the Razorpay webhook at `/api/webhooks/razorpay`, then run
+`npx wrangler secret put BILLING_REQUIRED --name weexalate-seo-pilot` with the value `1`. From then on a client needs an active subscription for runs to start.
