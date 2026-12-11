@@ -1,6 +1,7 @@
 // AI provider layer (blueprint §03):
 //  - Haiku does the volume, Sonnet does the thinking
-//  - Fallback order: Anthropic → (retry once) → Cline DeepSeek → fail + alert
+//  - Fallback order: Anthropic → Cline (when both keys are set) → fail + alert;
+//    Cline only → Cline, retried once
 //  - Every call: cap pre-check, strict-JSON validation, spend row in D1
 //  - No keys configured (or AI_MOCK=1) → deterministic mock provider
 
@@ -26,7 +27,7 @@ const TASK_MODEL: Record<AiTask, string> = {
 const ESTIMATE_PAISE: Record<string, number> = {
   'claude-3-5-haiku-latest': 200,
   'claude-sonnet-4-5': 1500,
-  'deepseek-v3.2': 60,
+  'deepseek/deepseek-chat': 60,
   mock: 0,
 };
 
@@ -57,7 +58,8 @@ async function callAnthropic(env: Env, model: string, system: string, user: stri
 }
 
 async function callCline(env: Env, model: string, system: string, user: string, maxTokens: number): Promise<{ text: string; tokensIn: number; tokensOut: number }> {
-  const base = env.CLINE_BASE_URL?.trim() || 'https://api.cline.bot/v1';
+  // Cline's OpenAI-compatible API lives under /api/v1 (docs.cline.bot/api/overview).
+  const base = env.CLINE_BASE_URL?.trim() || 'https://api.cline.bot/api/v1';
   const res = await fetch(`${base.replace(/\/$/, '')}/chat/completions`, {
     method: 'POST',
     headers: { authorization: `Bearer ${env.CLINE_API_KEY ?? ''}`, 'content-type': 'application/json' },
@@ -111,7 +113,8 @@ export async function runAi(
 
   const useMock = env.AI_MOCK === '1' || (!env.ANTHROPIC_API_KEY && !env.CLINE_API_KEY);
   const usdInr = Number(env.USD_INR ?? 88);
-  const clineModel = env.CLINE_MODEL || 'deepseek-v3.2';
+  // Cline model ids are provider-prefixed, e.g. deepseek/deepseek-chat or anthropic/claude-sonnet-4-6.
+  const clineModel = env.CLINE_MODEL?.trim() || 'deepseek/deepseek-chat';
 
   let attempt = 0;
   let lastErr: unknown = null;
@@ -123,7 +126,7 @@ export async function runAi(
       if (useMock) {
         provider = 'mock'; billedModel = 'mock';
         out = { text: JSON.stringify(mockCall(task, opts.data)), tokensIn: 0, tokensOut: 0 };
-      } else if (env.ANTHROPIC_API_KEY) {
+      } else if (env.ANTHROPIC_API_KEY && (attempt === 0 || !env.CLINE_API_KEY)) {
         provider = 'anthropic'; billedModel = model;
         const prompt = attempt === 0 ? opts.user : opts.user + JSON_RULES + '\nYour previous reply was not valid JSON. Return ONLY the JSON object.';
         out = await callAnthropic(env, model, opts.system, prompt, maxTokens);
@@ -132,7 +135,7 @@ export async function runAi(
         out = await callCline(env, clineModel, opts.system, opts.user + JSON_RULES, maxTokens);
       }
       const json = extractJson(out.text);
-      const p = MODEL_PRICES_USD_CENTS_PER_MTOK[billedModel] ?? MODEL_PRICES_USD_CENTS_PER_MTOK['deepseek-v3.2'];
+      const p = MODEL_PRICES_USD_CENTS_PER_MTOK[billedModel] ?? MODEL_PRICES_USD_CENTS_PER_MTOK['deepseek/deepseek-chat'];
       const costUsdCents = provider === 'mock' ? 0
         : Math.round((out.tokensIn * p.in + out.tokensOut * p.out) / 1_000_000);
       const costPaise = usdCentsToPaise(costUsdCents, usdInr);

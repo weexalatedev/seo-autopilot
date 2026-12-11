@@ -918,7 +918,7 @@ function renderOnboarding(el) {
           <label class="label" style="margin-top:.6rem">WordPress URL</label><input class="input" id="obUrl" placeholder="https://example.com">
           <label class="label" style="margin-top:.6rem">WP username (scoped Editor)</label><input class="input" id="obUser" placeholder="weexalate-seo">
           <label class="label" style="margin-top:.6rem">Application password</label><input class="input" id="obPass" type="password" placeholder="xxxx xxxx xxxx xxxx xxxx xxxx" autocomplete="off">
-          <label class="label" style="margin-top:.6rem">GSC property (optional now)</label><input class="input" id="obGsc" placeholder="sc:example.com:">
+          <label class="label" style="margin-top:.6rem">GSC property (optional now)</label><input class="input" id="obGsc" placeholder="sc-domain:example.com">
           <div class="grid-2" style="gap:.75rem;margin-top:.6rem">
             <div><label class="label">Plan</label><select class="select" id="obPlan"><option>starter</option><option selected>growth</option><option>scale</option></select></div>
             <div><label class="label">&nbsp;</label><label style="display:flex;gap:.45rem;align-items:center;font-size:.8125rem"><input type="checkbox" id="obSkip"> Skip live probe (demo)</label></div>

@@ -68,6 +68,17 @@ cf auth login               # browser link + one-time code
 npm run deploy              # cf deploy (creates/updates the Worker)
 ```
 
+The `SITE_LOCK` Durable Object binds to this same Worker, so the very first deploy has to run
+without it, then once more with it:
+
+```bash
+SEPILOT_FIRST_DEPLOY=1 npm run deploy   # first deploy only: creates the Worker + SiteLock class
+npm run deploy                          # every deploy after that
+```
+
+If `weexalate.com` is not on Cloudflare yet, remove the `domains` entry in `cloudflare.config.ts`
+and use the `*.workers.dev` address until it is.
+
 Provision resources (names match `cloudflare.config.ts`):
 
 ```bash
@@ -84,8 +95,21 @@ npx wrangler secret put ENCRYPTION_KEY --name weexalate-seo-pilot      # long ra
 npx wrangler secret put ADMIN_TOKEN --name weexalate-seo-pilot         # your dashboard login token
 npx wrangler secret put RAZORPAY_WEBHOOK_SECRET --name weexalate-seo-pilot
 npx wrangler secret put GSC_SERVICE_ACCOUNT_JSON --name weexalate-seo-pilot   # optional
-npx wrangler secret put CLINE_API_KEY --name weexalate-seo-pilot       # optional fallback (top up first!)
+npx wrangler secret put CLINE_API_KEY --name weexalate-seo-pilot       # Cline key (api.cline.bot) — enough on its own
+npx wrangler secret put CLINE_MODEL --name weexalate-seo-pilot         # optional, default deepseek/deepseek-chat
 ```
+
+With only `CLINE_API_KEY` set, every agent call goes to Cline. With both keys set, Anthropic is tried
+first and Cline is the fallback.
+
+## WordPress side (once per client site)
+
+1. Install Rank Math (free) and finish its setup wizard.
+2. Upload `wordpress/weexalate-seo-pilot-rest-meta.php` to `wp-content/mu-plugins/`. Rank Math's
+   title, description and focus keyword are not visible to the REST API without it, so meta approvals
+   would fail their verification.
+3. Create an Editor user (e.g. `weexalate-seo`) and an Application Password for it
+   (Users → Profile → Application Passwords). Connect the site in the dashboard with that user.
 
 Domain: point `seo.weexalate.com` at the Worker (Workers custom domain via dashboard or `cf` DNS
 + route commands). UI, API and blueprint live on that one hostname.

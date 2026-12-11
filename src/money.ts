@@ -16,7 +16,7 @@ export function formatINR(paise: number): string {
 export const MODEL_PRICES_USD_CENTS_PER_MTOK: Record<string, { in: number; out: number }> = {
   'claude-3-5-haiku-latest': { in: 80, out: 400 },
   'claude-sonnet-4-5': { in: 300, out: 1500 },
-  'deepseek-v3.2': { in: 28, out: 42 }, // Cline pass-through, approximate
+  'deepseek/deepseek-chat': { in: 28, out: 42 }, // Cline pass-through, approximate
 };
 
 /** Convert a USD-cents token cost to paise at the configured USD→INR rate. */

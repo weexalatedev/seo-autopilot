@@ -23,7 +23,7 @@ export default defineConfig({
       triggers.queue({ name: 'seo-pilot-jobs', maxBatchSize: 5, maxRetries: 2, retryDelay: 30 }),
       // Weekly rhythm, IST (UTC+5:30): Mon 09:00 full · Wed 09:00 content · Fri 17:00 report.
       triggers.scheduled({ schedule: '30 3 * * 1' }),
-      triggers.scheduled({ schedule: '0 9 * * 3' }),
+      triggers.scheduled({ schedule: '30 3 * * 3' }),
       triggers.scheduled({ schedule: '30 11 * * 5' }),
     ],
     env: {

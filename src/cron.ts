@@ -1,6 +1,6 @@
 // Cron Triggers — the agency's weekly rhythm (IST = UTC+5:30, no DST):
 //   Mon 09:00 IST → "30 3 * * 1"  → full run (audit → strategist → meta drafts)
-//   Wed 09:00 IST → "0 9 * * 3"   → content drafts from the calendar
+//   Wed 09:00 IST → "30 3 * * 3"  → content drafts from the calendar
 //   Fri 17:00 IST → "30 11 * * 5" → weekly report
 
 import type { Env } from './types';
