@@ -79,8 +79,10 @@ async function callCline(env: Env, model: string, system: string, user: string, 
     headers: { authorization: `Bearer ${env.CLINE_API_KEY ?? ''}`, 'content-type': 'application/json', 'x-response-format': 'openai' },
     body: JSON.stringify({
       model,
-      // ClinePass models may think before answering; extra room stops an empty reply.
-      max_tokens: model.startsWith('cline-pass/') ? maxTokens + 4000 : maxTokens,
+      // ClinePass models think before answering, and the thinking counts toward max_tokens.
+      // Too little room gives an empty or cut-off reply, so ask for short thinking and leave plenty of room.
+      max_tokens: model.startsWith('cline-pass/') ? maxTokens + 14000 : maxTokens,
+      ...(model.startsWith('cline-pass/') ? { reasoning: { effort: 'low' } } : {}),
       temperature: 0.2,
       stream: false,
       messages: [
@@ -92,6 +94,7 @@ async function callCline(env: Env, model: string, system: string, user: string, 
   if (!res.ok) throw new AiError(`cline ${res.status}: ${(await res.text()).slice(0, 300)}`);
   const body = await res.json<any>();
   const text = body.choices?.[0]?.message?.content ?? '';
+  if (body.choices?.[0]?.finish_reason === 'length') throw new AiError('cline reply was cut off (max_tokens)');
   if (!text) throw new AiError('cline returned empty content');
   return { text, tokensIn: body.usage?.prompt_tokens ?? 0, tokensOut: body.usage?.completion_tokens ?? 0 };
 }
