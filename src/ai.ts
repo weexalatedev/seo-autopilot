@@ -156,7 +156,7 @@ export async function runAi(
       }
       const json = extractJson(out.text);
       const p = MODEL_PRICES_USD_CENTS_PER_MTOK[billedModel] ?? MODEL_PRICES_USD_CENTS_PER_MTOK['deepseek/deepseek-chat'];
-      const costUsdCents = provider === 'mock' ? 0
+      const costUsdCents = provider === 'mock' || billedModel.startsWith('cline-pass/') ? 0
         : Math.round((out.tokensIn * p.in + out.tokensOut * p.out) / 1_000_000);
       const costPaise = usdCentsToPaise(costUsdCents, usdInr);
       await insert(env.DB, 'ai_spend', {
@@ -175,7 +175,9 @@ export async function runAi(
   throw new AiError(`all providers failed for task ${task}: ${errors.join(' | ').slice(0, 700)}`);
 }
 
-export const DEFAULT_CLINE_MODEL = 'deepseek/deepseek-chat';
+// ClinePass model: covered by the account's ClinePass subscription, no per-token charge.
+// Used whenever CLINE_MODEL is unset or not in provider/model form.
+export const DEFAULT_CLINE_MODEL = 'cline-pass/deepseek-v4.1-flash';
 /** Cline wants "provider/model". Anything else falls back to the default. */
 export function clineModelFrom(raw: string | undefined): string {
   const m = raw?.trim();

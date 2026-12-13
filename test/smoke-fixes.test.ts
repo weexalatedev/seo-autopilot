@@ -35,15 +35,16 @@ describe('queue retries', () => {
   });
 });
 
-import { clineModelFrom } from '../src/ai';
+import { clineModelFrom, DEFAULT_CLINE_MODEL } from '../src/ai';
 describe('Cline model id', () => {
   it('keeps provider/model ids and falls back for anything else', () => {
     expect(clineModelFrom('anthropic/claude-sonnet-4-6')).toBe('anthropic/claude-sonnet-4-6');
     expect(clineModelFrom(' deepseek/deepseek-chat ')).toBe('deepseek/deepseek-chat');
-    expect(clineModelFrom('deepseek-chat')).toBe('deepseek/deepseek-chat');
-    expect(clineModelFrom('')).toBe('deepseek/deepseek-chat');
-    expect(clineModelFrom(undefined)).toBe('deepseek/deepseek-chat');
-    expect(clineModelFrom('"deepseek/deepseek-chat"')).toBe('deepseek/deepseek-chat');
+    expect(clineModelFrom('deepseek-chat')).toBe(DEFAULT_CLINE_MODEL);
+    expect(clineModelFrom('')).toBe(DEFAULT_CLINE_MODEL);
+    expect(clineModelFrom(undefined)).toBe(DEFAULT_CLINE_MODEL);
+    expect(clineModelFrom('"deepseek/deepseek-chat"')).toBe(DEFAULT_CLINE_MODEL);
+    expect(DEFAULT_CLINE_MODEL).toBe('cline-pass/deepseek-v4.1-flash');
     expect(clineModelFrom('cline-pass/deepseek-v4.1-flash')).toBe('cline-pass/deepseek-v4.1-flash');
   });
 });
