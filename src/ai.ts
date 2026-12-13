@@ -153,10 +153,8 @@ export async function runAi(
         const prompt = attempt === 0 ? opts.user : opts.user + JSON_RULES + '\nYour previous reply was not valid JSON. Return ONLY the JSON object.';
         out = await callAnthropic(env, model, opts.system, prompt, maxTokens);
       } else {
-        // Second Cline try on a ClinePass model uses another ClinePass model, so one model's bad reply doesn't fail the step.
-        const m = attempt > 0 && clineModel.startsWith('cline-pass/') && !env.ANTHROPIC_API_KEY ? CLINE_PASS_FALLBACK : clineModel;
-        provider = 'cline'; billedModel = m;
-        out = await callCline(env, m, opts.system, opts.user + JSON_RULES, maxTokens);
+        provider = 'cline'; billedModel = clineModel;
+        out = await callCline(env, clineModel, opts.system, opts.user + JSON_RULES, maxTokens);
       }
       const json = extractJson(out.text);
       const p = MODEL_PRICES_USD_CENTS_PER_MTOK[billedModel] ?? MODEL_PRICES_USD_CENTS_PER_MTOK['deepseek/deepseek-chat'];
@@ -182,8 +180,6 @@ export async function runAi(
 // ClinePass model: covered by the account's ClinePass subscription, no per-token charge.
 // Used whenever CLINE_MODEL is unset or not in provider/model form.
 export const DEFAULT_CLINE_MODEL = 'cline-pass/deepseek-v4.1-flash';
-/** Second-try ClinePass model when the first ClinePass call fails. */
-export const CLINE_PASS_FALLBACK = 'cline-pass/qwen3.7-plus';
 /** Cline wants "provider/model". Anything else falls back to the default. */
 export function clineModelFrom(raw: string | undefined): string {
   const m = raw?.trim();
