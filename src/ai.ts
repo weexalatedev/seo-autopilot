@@ -75,7 +75,8 @@ async function callCline(env: Env, model: string, system: string, user: string, 
   const base = env.CLINE_BASE_URL?.trim() || 'https://api.cline.bot/api/v1';
   const res = await fetch(`${base.replace(/\/$/, '')}/chat/completions`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${env.CLINE_API_KEY ?? ''}`, 'content-type': 'application/json' },
+    // X-Response-Format asks for a plain OpenAI-style reply, which ClinePass models (cline-pass/...) need.
+    headers: { authorization: `Bearer ${env.CLINE_API_KEY ?? ''}`, 'content-type': 'application/json', 'x-response-format': 'openai' },
     body: JSON.stringify({
       model,
       max_tokens: maxTokens,

@@ -44,5 +44,6 @@ describe('Cline model id', () => {
     expect(clineModelFrom('')).toBe('deepseek/deepseek-chat');
     expect(clineModelFrom(undefined)).toBe('deepseek/deepseek-chat');
     expect(clineModelFrom('"deepseek/deepseek-chat"')).toBe('deepseek/deepseek-chat');
+    expect(clineModelFrom('cline-pass/deepseek-v4.1-flash')).toBe('cline-pass/deepseek-v4.1-flash');
   });
 });
