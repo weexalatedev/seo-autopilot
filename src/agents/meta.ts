@@ -61,6 +61,8 @@ export async function runMetaAgent(
   const ai = await runAi(ctx.env, ctx.clientId, ctx.runId, 'meta', {
     system: systemFromVoice(ctx.voice),
     user: `Fix meta for each page listed. One job only: meta.
+Return {"results":[{"post_id":number,"title":string,"description":string,"focus_keyword":string,"slug":string|null,"faq":[],"internal_links":[]}]}, one entry per page.
+Base each title and description on the page's own title and extract; never invent facts.
 DATA (JSON): ${JSON.stringify(data)}`,
     data,
     maxTokens: 3000,
