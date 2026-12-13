@@ -34,3 +34,15 @@ describe('queue retries', () => {
     expect(calls).toEqual(['retry1', 'ack2']);
   });
 });
+
+import { clineModelFrom } from '../src/ai';
+describe('Cline model id', () => {
+  it('keeps provider/model ids and falls back for anything else', () => {
+    expect(clineModelFrom('anthropic/claude-sonnet-4-6')).toBe('anthropic/claude-sonnet-4-6');
+    expect(clineModelFrom(' deepseek/deepseek-chat ')).toBe('deepseek/deepseek-chat');
+    expect(clineModelFrom('deepseek-chat')).toBe('deepseek/deepseek-chat');
+    expect(clineModelFrom('')).toBe('deepseek/deepseek-chat');
+    expect(clineModelFrom(undefined)).toBe('deepseek/deepseek-chat');
+    expect(clineModelFrom('"deepseek/deepseek-chat"')).toBe('deepseek/deepseek-chat');
+  });
+});

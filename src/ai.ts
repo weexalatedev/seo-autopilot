@@ -130,10 +130,13 @@ export async function runAi(
   const useMock = env.AI_MOCK === '1' || (!env.ANTHROPIC_API_KEY && !env.CLINE_API_KEY);
   const usdInr = Number(env.USD_INR ?? 88);
   // Cline model ids are provider-prefixed, e.g. deepseek/deepseek-chat or anthropic/claude-sonnet-4-6.
-  const clineModel = env.CLINE_MODEL?.trim() || 'deepseek/deepseek-chat';
+  // A CLINE_MODEL without the provider prefix (e.g. "deepseek-chat") is refused by Cline with a 400,
+  // so fall back to the default rather than fail every AI step.
+  const clineModel = clineModelFrom(env.CLINE_MODEL);
 
   let attempt = 0;
   let lastErr: unknown = null;
+  const errors: string[] = [];
   while (attempt < 2) {
     try {
       let out: { text: string; tokensIn: number; tokensOut: number };
@@ -162,9 +165,18 @@ export async function runAi(
       });
       return { json, provider, model: billedModel, tokensIn: out.tokensIn, tokensOut: out.tokensOut, costPaise };
     } catch (err) {
+      errors.push(String(err).slice(0, 300));
       lastErr = err;
       attempt++;
     }
   }
-  throw new AiError(`all providers failed for task ${task}: ${String(lastErr).slice(0, 400)}`);
+  void lastErr;
+  throw new AiError(`all providers failed for task ${task}: ${errors.join(' | ').slice(0, 700)}`);
+}
+
+export const DEFAULT_CLINE_MODEL = 'deepseek/deepseek-chat';
+/** Cline wants "provider/model". Anything else falls back to the default. */
+export function clineModelFrom(raw: string | undefined): string {
+  const m = raw?.trim();
+  return m && /^[A-Za-z0-9._-]+\/[A-Za-z0-9._:\/-]+$/.test(m) ? m : DEFAULT_CLINE_MODEL;
 }
