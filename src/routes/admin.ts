@@ -17,6 +17,7 @@ import { monthlySpendPaise } from '../caps';
 import { billingRequired } from '../billing';
 import { normalizeGa4PropertyId } from '../ga4';
 import { analyticsSummary, refreshAnalytics } from '../analytics';
+import { normalizeWpUrl } from '../validate';
 
 export const adminRoutes = new Hono<AppEnv>();
 
@@ -87,6 +88,9 @@ adminRoutes.post('/api/clients', async (c) => {
   if (b.ga4_property_id && !normalizeGa4PropertyId(b.ga4_property_id)) {
     return c.json({ error: 'GA4 property id must be the numeric id, e.g. 123456789' }, 400);
   }
+  const wpUrl = normalizeWpUrl(b.wp_url);
+  if (!wpUrl) return c.json({ error: 'wp_url must be a full https address, e.g. https://example.com' }, 400);
+  b.wp_url = wpUrl;
   const slug = b.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
   if (await one(c.env.DB, 'SELECT id FROM clients WHERE slug = ?1', slug)) {
     return c.json({ error: `slug '${slug}' already exists` }, 409);
@@ -252,10 +256,9 @@ adminRoutes.patch('/api/clients/:id/site', async (c) => {
   const next = { wp_url: site.wp_url as string, wp_username: site.wp_username as string, enc: site.wp_app_password_enc as string | null };
   let wpChanged = false;
   if (typeof b.wp_url === 'string' && b.wp_url.trim() && b.wp_url.trim() !== site.wp_url) {
-    let u: URL;
-    try { u = new URL(b.wp_url.trim()); } catch { return c.json({ error: 'wp_url must be a full address, e.g. https://example.com' }, 400); }
-    if (u.protocol !== 'https:') return c.json({ error: 'wp_url must start with https://' }, 400);
-    next.wp_url = u.origin;
+    const u = normalizeWpUrl(b.wp_url);
+    if (!u) return c.json({ error: 'wp_url must be a full https address, e.g. https://example.com' }, 400);
+    next.wp_url = u;
     wpChanged = true;
   }
   if (typeof b.wp_username === 'string' && b.wp_username.trim() && b.wp_username.trim() !== site.wp_username) {

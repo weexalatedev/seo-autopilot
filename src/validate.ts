@@ -77,3 +77,16 @@ export function hasBannedWord(text: string, banned: string[]): string | null {
 export function toSlug(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
 }
+
+/** WordPress address as typed by a person → "https://host" (origin only), or null when it can't be used.
+ * A bare domain like "chartrick.com" gets https:// added; plain http:// is refused. */
+export function normalizeWpUrl(input: unknown): string | null {
+  if (typeof input !== 'string') return null;
+  let s = input.trim();
+  if (!s) return null;
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = `https://${s.replace(/^\/+/, '')}`;
+  let u: URL;
+  try { u = new URL(s); } catch { return null; }
+  if (u.protocol !== 'https:' || !u.hostname.includes('.')) return null;
+  return u.origin;
+}
