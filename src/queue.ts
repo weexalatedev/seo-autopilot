@@ -12,7 +12,9 @@ export async function queueBatch(batch: MessageBatch<JobMessage>, env: Env): Pro
     } catch (err) {
       // Safety net: handleJob handles its own retries; if we still blew up,
       // retry once with a delay, then give up and mark the run failed.
-      if ((m.body.attempt ?? 0) < 1) m.retry({ delaySeconds: 60 });
+      // m.attempts counts deliveries (1 on the first). The body never changes on retry,
+      // so it can't count tries itself; without this a failed run stayed "running" forever.
+      if (queueShouldRetry(m.attempts)) m.retry({ delaySeconds: 60 });
       else {
         await markRunFailed(env, m.body, String(err)).catch(() => undefined);
         m.ack();
@@ -21,3 +23,6 @@ export async function queueBatch(batch: MessageBatch<JobMessage>, env: Env): Pro
   }
 }
 
+
+/** One retry, then fail. Stays under the queue's own maxRetries (2) so the run is always closed. */
+export const queueShouldRetry = (attempts: number | undefined): boolean => (attempts ?? 1) < 2;

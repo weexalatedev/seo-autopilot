@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SCHEMA_SQL } from '../src/schema';
@@ -8,13 +8,20 @@ import { SiteLock, RunBusyError } from '../src/do';
 import { withSiteLock } from '../src/do';
 
 describe('schema sync', () => {
-  it('src/schema.ts matches migrations/0001_init.sql byte-for-byte', () => {
-    const migrationPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'migrations', '0001_init.sql');
-    expect(SCHEMA_SQL).toBe(readFileSync(migrationPath, 'utf8'));
+  it('src/schema.ts matches migrations/*.sql (in file-name order) byte-for-byte', () => {
+    const dir = join(dirname(fileURLToPath(import.meta.url)), '..', 'migrations');
+    const files = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
+    expect(files[0]).toBe('0001_init.sql');
+    expect(SCHEMA_SQL).toBe(files.map((f) => readFileSync(join(dir, f), 'utf8')).join('\n'));
+  });
+
+  it('migrations only use idempotent CREATE ... IF NOT EXISTS statements', () => {
+    const clean = SCHEMA_SQL.split('\n').filter((l) => !l.trim().startsWith('--')).join('\n');
+    for (const stmt of clean.split(';').map((s) => s.trim()).filter(Boolean)) {
+      expect(stmt).toMatch(/^CREATE (UNIQUE )?(TABLE|INDEX) IF NOT EXISTS/);
+    }
   });
 });
-
-
 
 describe('pdf generator', () => {
   it('produces a valid minimal PDF', () => {

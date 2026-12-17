@@ -3,6 +3,7 @@
 // retried once by the AI layer. Output becomes PENDING APPROVALS — never live edits.
 
 import { runAi } from '../ai';
+import { CapExceededError, KillSwitchError } from '../caps';
 import { insert, nowIso, one } from '../db';
 import { newId } from '../ids';
 import { clampTitle, hasBannedWord, hasInventedPrice, normalizeDescription, toSlug } from '../validate';
@@ -37,6 +38,9 @@ export function validateMetaDraft(d: any, banned: string[]): { ok: true; draft: 
   };
 }
 
+/** Pages per meta call. */
+export const META_BATCH = 3;
+
 /** Pick the highest-value pages: audit issues first, fill up to `limit` with gap pages. */
 export function pickPages(pages: WpPage[], issues: AuditIssue[], limit = 10): WpPage[] {
   const issueIds = new Set(issues.map((i) => i.pageId));
@@ -57,15 +61,32 @@ export async function runMetaAgent(
 
   const candidates = pickPages(pages, issues, 10);
 
-  const data = { pages: candidates.map((p) => ({ id: p.id, title: p.title, extract: p.excerpt, wp_type: p.wp_type })), voice: ctx.voice ?? {}, links };
-  const ai = await runAi(ctx.env, ctx.clientId, ctx.runId, 'meta', {
-    system: systemFromVoice(ctx.voice),
-    user: `Fix meta for each page listed. One job only: meta.
+  // Ask in small batches: one long reply for 10 pages can come back empty from smaller models.
+  const rawResults: any[] = [];
+  const totals = { model: '', tokensIn: 0, tokensOut: 0, costPaise: 0 };
+  const failures: string[] = [];
+  for (let i = 0; i < candidates.length; i += META_BATCH) {
+    const batch = candidates.slice(i, i + META_BATCH);
+    const data = { pages: batch.map((p) => ({ id: p.id, title: p.title, extract: p.excerpt, wp_type: p.wp_type })), voice: ctx.voice ?? {}, links };
+    try {
+      const ai = await runAi(ctx.env, ctx.clientId, ctx.runId, 'meta', {
+        system: systemFromVoice(ctx.voice),
+        user: `Fix meta for each page listed. One job only: meta.
+Return {"results":[{"post_id":number,"title":string,"description":string,"focus_keyword":string,"slug":string|null,"faq":[],"internal_links":[]}]}, one entry per page.
+Base each title and description on the page's own title and extract; never invent facts.
 DATA (JSON): ${JSON.stringify(data)}`,
-    data,
-    maxTokens: 3000,
-  });
-  const rawResults = Array.isArray(ai.json.results) ? ai.json.results : [];
+        data,
+        maxTokens: 1500,
+      });
+      if (Array.isArray(ai.json.results)) rawResults.push(...ai.json.results);
+      totals.model = ai.model; totals.tokensIn += ai.tokensIn; totals.tokensOut += ai.tokensOut; totals.costPaise += ai.costPaise;
+    } catch (err) {
+      if (err instanceof KillSwitchError || err instanceof CapExceededError) throw err;
+      failures.push(String(err).slice(0, 300));
+    }
+  }
+  if (failures.length && !rawResults.length) throw new Error(failures[0]);
+  const ai = totals;
   const banned = ctx.voice?.banned_words ?? [];
   let drafted = 0, needsInfo = 0, skippedExisting = 0;
 

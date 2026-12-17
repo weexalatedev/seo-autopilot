@@ -22,7 +22,11 @@ export function clampTitle(title: string, max = 60): string {
   if (t.length <= max) return t;
   const cut = t.slice(0, max + 1);
   const lastSpace = cut.lastIndexOf(' ');
-  return (lastSpace > 30 ? cut.slice(0, lastSpace) : t.slice(0, max)).replace(/[|,\-–]\s*$/, '').trim();
+  let out = lastSpace > 30 ? cut.slice(0, lastSpace) : t.slice(0, max);
+  // Prefer ending at a whole segment ("Page | Brand") over a cut-off phrase after a separator.
+  const seps = [' | ', ' — ', ' – ', ' - ', ': '].map((sep) => out.lastIndexOf(sep)).filter((i) => i >= 30);
+  if (seps.length) out = out.slice(0, Math.max(...seps));
+  return out.replace(/[\s|,:;\-–—]+$/, '').trim();
 }
 
 /** Bring a meta description into the 120–155 window. Returns null if it cannot fit honestly. */
@@ -72,4 +76,17 @@ export function hasBannedWord(text: string, banned: string[]): string | null {
 
 export function toSlug(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+}
+
+/** WordPress address as typed by a person → "https://host" (origin only), or null when it can't be used.
+ * A bare domain like "chartrick.com" gets https:// added; plain http:// is refused. */
+export function normalizeWpUrl(input: unknown): string | null {
+  if (typeof input !== 'string') return null;
+  let s = input.trim();
+  if (!s) return null;
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = `https://${s.replace(/^\/+/, '')}`;
+  let u: URL;
+  try { u = new URL(s); } catch { return null; }
+  if (u.protocol !== 'https:' || !u.hostname.includes('.')) return null;
+  return u.origin;
 }

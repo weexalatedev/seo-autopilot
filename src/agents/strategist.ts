@@ -27,6 +27,8 @@ Rules:
 - Map each existing page to its focus keyword; add local/service pages for service x city gaps.
 - Calendar: 4 slots (blog or local page), each with title + keyword + type.
 - Use ONLY services, cities and proof from the voice card. Never invent services or claims.
+- When the voice card lists no services, map each existing page to the keyword its own title and slug already target.
+Return {"map":[{"focus_keyword":string,"target_url":string,"intent":string,"secondary":[string],"existing_page":string|null}],"calendar":[{"week":number,"title":string,"keyword":string,"type":"blog"|"local"}]}.
 DATA (JSON): ${JSON.stringify(data)}`,
     data,
     maxTokens: 2000,

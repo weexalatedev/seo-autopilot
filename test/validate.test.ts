@@ -39,3 +39,13 @@ describe('strict-output validation', () => {
     expect(toSlug('Silent Genset Service — Vapi!')).toBe('silent-genset-service-vapi');
   });
 });
+
+describe('clampTitle keeps whole segments', () => {
+  it('drops a cut-off phrase after a separator instead of leaving a dangling dash', async () => {
+    const { clampTitle } = await import('../src/validate');
+    expect(clampTitle('Silent Genset Service in Vapi | Sharma Power Systems — silent genset sales, service')).toBe('Silent Genset Service in Vapi | Sharma Power Systems');
+    expect(clampTitle('Services in Vapi | Sharma Power Systems — silent genset sales and more')).toBe('Services in Vapi | Sharma Power Systems');
+    expect(clampTitle('Short title | Brand')).toBe('Short title | Brand');
+    expect(clampTitle('A'.repeat(70)).length).toBeLessThanOrEqual(60);
+  });
+});

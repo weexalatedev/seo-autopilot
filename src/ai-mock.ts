@@ -102,3 +102,59 @@ export function mockReport(data: { client?: string; delta?: { impressionsPct?: n
     note: 'Flat weeks reported honestly are why clients stay in month 4.',
   };
 }
+
+const words = (s: string) => s.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length > 2);
+
+/** On-page edits: alt text from the file name and page, an intro with the keyword, links by shared words. */
+export function mockOnPage(data: { pages?: { id: number; title: string; focus_keyword?: string | null; first_paragraph?: string; images?: string[]; candidates?: { url: string; anchor: string }[]; city?: string }[] }): Record<string, unknown> {
+  const results = (data.pages ?? []).map((p) => {
+    const kw = p.focus_keyword || p.title.toLowerCase();
+    const alt_text = (p.images ?? []).slice(0, 10).map((src) => {
+      const file = (src.split('/').pop() ?? '').replace(/\.[a-z0-9]+$/i, '').replace(/[-_]+/g, ' ').replace(/\d+/g, '').trim();
+      return { src, alt: `${file || 'Photo'} for ${p.title}`.replace(/^./, (c) => c.toUpperCase()).slice(0, 100) };
+    });
+    const intro = p.first_paragraph && !p.first_paragraph.toLowerCase().includes(kw.toLowerCase())
+      ? `${p.title}: ${kw} from a local team${p.city ? ` in ${p.city}` : ''}. ${p.first_paragraph}`.slice(0, 600)
+      : undefined;
+    const own = new Set(words(p.title));
+    const internal_links = (p.candidates ?? [])
+      .filter((c) => words(c.anchor).some((w) => !own.has(w)))
+      .slice(0, 2)
+      .map((c) => ({ anchor: c.anchor, url: c.url }));
+    return { post_id: p.id, alt_text, intro, internal_links };
+  });
+  return { results };
+}
+
+/** Skills that need writing: keyword ideas, title and description options, post ideas. */
+export function mockSkill(data: { skill?: string; page?: { title?: string; focus_keyword?: string | null }; services?: string[]; cities?: string[]; queries?: string[]; topic?: string; count?: number; business?: string }): Record<string, unknown> {
+  const city = data.cities?.[0] ?? 'your city';
+  const services = data.services?.length ? data.services : ['your main service'];
+  const n = Math.min(Math.max(Number(data.count ?? 5), 1), 10);
+  if (data.skill === 'keyword_ideas') {
+    const ideas = services.flatMap((s) => [
+      { keyword: `${s} ${city}`.toLowerCase(), intent: 'local', why: 'People nearby searching for this service' },
+      { keyword: `${s} near me`.toLowerCase(), intent: 'local', why: 'Common mobile search' },
+      { keyword: `${s} cost`.toLowerCase(), intent: 'commercial', why: 'Price research before calling' },
+      { keyword: `how to choose ${s}`.toLowerCase(), intent: 'informational', why: 'Good topic for a blog post' },
+    ]);
+    for (const q of data.queries ?? []) ideas.push({ keyword: q, intent: 'existing', why: 'You already show up for this in Google' });
+    return { keywords: ideas.slice(0, Math.max(n, 8)) };
+  }
+  if (data.skill === 'meta_rewrite') {
+    const t = data.page?.title ?? services[0];
+    const kw = data.page?.focus_keyword ?? `${t} ${city}`;
+    const options = Array.from({ length: n }, (_, i) => {
+      const title = clampTitle([`${t} in ${city}`, `${t} | Fast, Local Help`, `${kw} | Book a Visit`, `${t}: Prices and Booking`, `Trusted ${t} in ${city}`][i % 5]);
+      let description = `${t} in ${city} from a local team you can call directly. Clear quotes, genuine parts and quick visits. Ask for a callback today.`;
+      if (description.length > 155) description = description.slice(0, 152).trim() + '...';
+      return { title, description: normalizeDescription(description)?.text ?? description, focus_keyword: String(kw).toLowerCase() };
+    });
+    return { options };
+  }
+  if (data.skill === 'post_ideas') {
+    const topic = data.topic || services[0];
+    return { ideas: Array.from({ length: n }, (_, i) => ({ title: [`How often should you service ${topic}?`, `${topic}: a simple buying guide`, `5 signs your ${topic} needs attention`, `${topic} costs in ${city} explained`, `${topic} questions our customers ask`][i % 5], keyword: `${topic} ${city}`.toLowerCase() })) };
+  }
+  return { text: 'Done.' };
+}

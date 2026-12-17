@@ -2,7 +2,7 @@
 // (what we fixed, what moved, what's next), stores a PDF in R2. Runs weekly, Fri.
 
 import { runAi } from '../ai';
-import { fetchGsc28 } from '../gsc';
+import { analyticsSummary, refreshAnalytics } from '../analytics';
 import { buildPdf } from '../pdf';
 import { exec, insert, many, nowIso, one } from '../db';
 import { newId } from '../ids';
@@ -16,34 +16,16 @@ function pct(now: number, prior: number): number {
   return Math.round(((now - prior) / prior) * 100);
 }
 
-export async function runReporter(ctx: AgentCtx): Promise<{ pdfKey: string | null; delta: string; ai: AiInfo }> {
-  const baseline = await one<GscSnapshotLike & { period_end: string }>(
-    ctx.env.DB,
-    "SELECT * FROM gsc_snapshots WHERE client_id = ?1 AND kind = 'baseline' ORDER BY period_end DESC LIMIT 1",
-    ctx.clientId
-  );
-  const priorWeekly = await many<GscSnapshotLike>(
-    ctx.env.DB,
-    "SELECT * FROM gsc_snapshots WHERE client_id = ?1 AND kind = 'weekly' ORDER BY period_end DESC LIMIT 1",
-    ctx.clientId
-  );
+export async function runReporter(ctx: AgentCtx): Promise<{ pdfKey: string | null; delta: string; ai: AiInfo; pulled: Awaited<ReturnType<typeof refreshAnalytics>> | null }> {
+  // Pull fresh Search Console + GA4 numbers first (each is skipped quietly when not connected).
+  const pulled = await refreshAnalytics(ctx.env, ctx.clientId).catch(() => null);
+  const a = await analyticsSummary(ctx.env, ctx.clientId);
+  const current: GscSnapshotLike | null = a.gsc.latest;
+  const prior: GscSnapshotLike | null = a.gsc.baseline && a.gsc.latest !== a.gsc.baseline ? a.gsc.baseline : a.gsc.previous;
+  const baseline = a.gsc.baseline;
+  const ga4Now = a.ga4.latest;
+  const ga4Prior = a.ga4.baseline && a.ga4.latest !== a.ga4.baseline ? a.ga4.baseline : a.ga4.previous;
 
-  let current: GscSnapshotLike | null = priorWeekly[0] ?? null;
-  if (ctx.site.gsc_property_id) {
-    const live = await fetchGsc28(ctx.env, ctx.site.gsc_property_id).catch(() => null);
-    if (live) {
-      current = live;
-      await insert(ctx.env.DB, 'gsc_snapshots', {
-        id: newId('gsc'), client_id: ctx.clientId, site_id: ctx.siteId, kind: 'weekly',
-        period_start: new Date(Date.now() - 27 * 86400_000).toISOString().slice(0, 10),
-        period_end: new Date().toISOString().slice(0, 10),
-        clicks: live.clicks, impressions: live.impressions, ctr: live.ctr, avg_position: live.avg_position,
-        indexed_pages: null, created_at: nowIso(),
-      });
-    }
-  }
-
-  const prior = baseline ?? priorWeekly[0] ?? null;
   const delta = {
     hasData: !!(current && prior),
     clicks: current?.clicks ?? 0,
@@ -56,14 +38,22 @@ export async function runReporter(ctx: AgentCtx): Promise<{ pdfKey: string | nul
     avgPosition: current?.avg_position ?? 0,
     baseline: baseline ? 'saved at onboarding' : 'not yet saved',
   };
+  const ga4 = ga4Now ? {
+    sessions: ga4Now.sessions, sessionsPrior: ga4Prior?.sessions ?? null,
+    organicSessions: ga4Now.organic_sessions, organicPrior: ga4Prior?.organic_sessions ?? null,
+    organicPct: ga4Prior ? pct(ga4Now.organic_sessions, ga4Prior.organic_sessions) : null,
+    keyEvents: ga4Now.key_events, keyEventsPrior: ga4Prior?.key_events ?? null,
+    engagementRate: Math.round((ga4Now.engagement_rate ?? 0) * 100),
+  } : null;
 
   const ai = await runAi(ctx.env, ctx.clientId, ctx.runId, 'report', {
     system: systemFromVoice(ctx.voice),
     user: `Write this week's client report. Plain language, no jargon, no promises about rankings.
 - Say what we fixed (from the agent log), what moved (from the data), what we're doing next.
 - If data is flat or missing, say so honestly.
-DATA (JSON): ${JSON.stringify({ client: ctx.client.name, delta })}`,
-    data: { client: ctx.client.name, delta },
+- GA4 numbers (visits, leads) are optional; use them only when present.
+DATA (JSON): ${JSON.stringify({ client: ctx.client.name, delta, ga4 })}`,
+    data: { client: ctx.client.name, delta, ga4 },
     maxTokens: 1200,
   });
 
@@ -79,20 +69,25 @@ DATA (JSON): ${JSON.stringify({ client: ctx.client.name, delta })}`,
     ...(Array.isArray(ai.json.next) ? (ai.json.next as unknown[]).map((n) => ({ text: `- ${String(n)}` })) : []),
     { text: '', gap: 10 },
     { text: `Impressions ${delta.impressions} vs ${delta.impressionsPrior} (${delta.impressionsPct}%) · Clicks ${delta.clicks} vs ${delta.clicksPrior} (${delta.clicksPct}%)` },
-    { text: delta.hasData ? 'Source: Google Search Console, last 28 days.' : 'GSC not connected yet — baseline pending.', gap: 24 },
+    { text: delta.hasData ? 'Source: Google Search Console, last 28 days.' : 'GSC not connected yet — baseline pending.', gap: 14 },
+    ...(ga4 ? [{ text: `Organic visits ${ga4.organicSessions}${ga4.organicPrior !== null ? ` vs ${ga4.organicPrior} (${ga4.organicPct}%)` : ''} · Leads/key events ${ga4.keyEvents}${ga4.keyEventsPrior !== null ? ` vs ${ga4.keyEventsPrior}` : ''} · Engagement ${ga4.engagementRate}%`, gap: 14 }, { text: 'Source: Google Analytics 4, last 28 days.', gap: 24 }] : [{ text: '', gap: 10 }]),
     { text: 'Every fix in this report was approved by a human before it went live.' },
   ]);
   const key = `reports/${ctx.client.slug}/${new Date().toISOString().slice(0, 10)}-${reportId}.pdf`;
   await ctx.env.REPORTS.put(key, pdf);
+  // Keep the PDF's location with the report so the agency and the client portal can download it.
+  await exec(ctx.env.DB, 'UPDATE artifacts SET content = ?2 WHERE id = ?1', reportId,
+    JSON.stringify({ ...ai.json, pdf_key: key, numbers: { gsc: delta, ga4 }, sources: pulled }));
 
   await logAgent(
     ctx.env, ctx.clientId, ctx.runId, 'reporter',
-    'Weekly GSC pull + client report',
+    'Weekly Search Console + GA4 pull and client report',
     prior ? `impressions ${prior.impressions}, clicks ${prior.clicks}` : 'no baseline yet',
     `Impressions ${delta.impressionsPct >= 0 ? '+' : ''}${delta.impressionsPct}% vs prior 28d`,
     ai.costPaise, 'done'
   );
   return {
+    pulled,
     pdfKey: key, delta: `impressions ${delta.impressionsPct}% · clicks ${delta.clicksPct}%`,
     ai: { model: ai.model, tokensIn: ai.tokensIn, tokensOut: ai.tokensOut, costPaise: ai.costPaise },
   };
